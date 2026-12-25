@@ -39,3 +39,6 @@ resources/vendor/
 build/*.png
 release-installer/
 native/**/bin/
+
+# Local .NET SDK (machine-specific build dependency)
+/.dotnet/
