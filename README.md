@@ -1,4 +1,4 @@
-﻿> Самостоятельный проект levandos1 на основе [оригинального Jarvis Agent](https://github.com/madonchik123/jarvis-agent) (MIT). Авторство оригинальных разработчиков и лицензия сохранены.
+> Самостоятельный проект levandos1 на основе [оригинального Jarvis Agent](https://github.com/madonchik123/jarvis-agent) (MIT). Авторство оригинальных разработчиков и лицензия сохранены.
 
 > Репозиторий, сборки и обновления независимы от оригинального проекта. Общий сервер озвучки исходного проекта остаётся необязательным внешним сервисом; для независимой озвучки используйте локальный Piper или XTTS.
 
@@ -78,7 +78,7 @@ opencode serve (агент)  ·  MCP-инструменты и коннекто�
 ## Установка
 
 ### Вариант А — установщик
-Для приватного репозитория скачайте полный установщик **Jarvis-Setup-x.y.z.exe** в разделе **[Releases](https://github.com/levandos1/jarvis-agent/releases)** после входа в GitHub. Пока релизов нет, используйте сборку из исходников. Автоматические обновления приватных релизов требуют авторизованного доступа; токены не встраиваются в установщик. Установщики пока не подписаны: перед установкой проверьте SHA-256 по файлу SHA256SUMS.txt из релиза. Полный пакет содержит OpenCode, C#-движок и среду VC++ для Piper; речевые модели загружаются отдельно при первом запуске.
+Для приватного репозитория скачайте полный установщик **Jarvis-Setup-x.y.z.exe** в разделе **[Releases](https://github.com/levandos1/jarvis-agent/releases)** после входа в GitHub. Автоматические обновления приватных релизов требуют авторизованного доступа; токены не встраиваются в установщик. Установщики пока не подписаны: перед установкой проверьте SHA-256 по файлу SHA256SUMS.txt из релиза. Полный пакет содержит OpenCode, C#-движок и среду VC++ для Piper; речевые модели загружаются отдельно при первом запуске.
 
 ### Вариант Б — из исходников
 ```bash
@@ -260,12 +260,24 @@ npm run build
 npm run dist       # неподписанный установщик NSIS в release/
 ```
 
-Структура: `src/main` (оркестратор ассистента, менеджер сервера opencode, MCP-сервер инструментов, слой управления ПК, речевой движок, TTS, обновления), `src/renderer` (интерфейс на React: ассистент, команды, память, настройки, HUD, оверлеи), `src/shared` (типы, каталог коннекторов, шаги команд), `native/JarvisNative` (C#-движок управления ПК), `native/JarvisInstaller` (фирменный веб-установщик, WPF), `resources/bridge.ps1` (запасной мост на PowerShell), `voice/` (необязательные инструменты клонирования), `promo/` (скрипты, которыми сделан промо-ролик), `scripts/` (бенчмарки и дымовые тесты).
+Структура: `src/main` (оркестратор ассистента, менеджер сервера opencode, MCP-сервер инструментов, слой управления ПК, речевой движок, TTS, обновления), `src/renderer` (интерфейс на React: ассистент, команды, память, настройки, HUD, оверлеи), `src/shared` (типы, каталог коннекторов, шаги команд), `native/JarvisNative` (C#-движок управления ПК), `native/JarvisInstaller` (фирменный веб-установщик, WPF), `resources/bridge.ps1` (запасной мост на PowerShell), `voice/` (необязательные инструменты клонирования), `scripts/` (бенчмарки и дымовые тесты).
 
-Отладочные помощники включаются переменными окружения (`JARVIS_SHOTS`, `JARVIS_TEST_*`, `JARVIS_USERDATA`, `JARVIS_PROMO`) в `src/main/index.ts`.
 
 Вклад приветствуется — особенно issues и PR про новые коннекторы (добавьте запись в `src/shared/connectors.ts`), голоса и надёжность управления компьютером.
 
 ## Лицензия
 
 MIT (этот проект). Сторонние компоненты и модели сохраняют свои лицензии — см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). XTTS-v2 — некоммерческая модель, а голоса киноперсонажей могут быть защищены: используйте клонированные голоса только для личных целей.
+
+### Local release runner
+
+CI and tagged Windows releases run on the dedicated self-hosted Windows runner
+(label: jarvis-local). Start C:\actions-runner-jarvis\run.cmd on the build PC.
+The runner needs Node.js, Git, GitHub CLI, the .NET 8 SDK and VC++ runtime DLLs.
+The workflow uses the local SDK at E:\Jarvis\.dotnet if it exists.
+Only trusted main-branch pushes and release tags are built; do not enable PR
+workflows from untrusted contributors on this personal PC.
+Push a version tag matching package.json to build and publish the full installer.
+No intermediate Actions artifacts are uploaded. The private release contains the
+installer, blockmap, latest.yml and SHA256SUMS.txt. The legacy web installer is not
+published because it cannot fetch private release assets without authentication.

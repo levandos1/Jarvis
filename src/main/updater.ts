@@ -18,6 +18,7 @@ export interface UpdatePromptHost {
 export class Updater extends EventEmitter {
   state: UpdateState = { status: 'idle', current: app.getVersion() }
   private timer: NodeJS.Timeout | null = null
+  private startupTimer: NodeJS.Timeout | null = null
   private mode: 'ask' | 'auto' | 'off' = 'ask'
   /** versions already asked about this session, so the 6-hourly check doesn't nag */
   private asked = new Set<string>()
@@ -37,13 +38,14 @@ export class Updater extends EventEmitter {
     this.mode = mode
     if (!this.supported) return
     autoUpdater.autoDownload = false
-    autoUpdater.autoInstallOnAppQuit = true
+    autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.allowPrerelease = false
     autoUpdater.logger = { info: (m: any) => console.log('[update]', m), warn: (m: any) => console.warn('[update]', m), error: (m: any) => console.warn('[update]', m), debug: () => {} } as any
     autoUpdater.on('checking-for-update', () => this.set({ status: 'checking' }))
     autoUpdater.on('update-not-available', () => this.set({ status: 'uptodate', checkedAt: Date.now() }))
     autoUpdater.on('update-available', (i) => {
       this.set({ status: 'available', version: i.version, notes: typeof i.releaseNotes === 'string' ? i.releaseNotes.replace(/<[^>]+>/g, '').slice(0, 600) : '', checkedAt: Date.now() })
+      if (this.mode === 'off') return
       if (this.mode === 'auto') void this.download()
       else void this.askDownload(i.version)
     })
@@ -64,8 +66,10 @@ export class Updater extends EventEmitter {
   private schedule() {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    if (this.startupTimer) clearTimeout(this.startupTimer)
+    this.startupTimer = null
     if (!this.supported || this.mode === 'off') return
-    setTimeout(() => void this.check(true), 20_000) // not during start-up
+    this.startupTimer = setTimeout(() => void this.check(true), 20_000) // not during start-up
     this.timer = setInterval(() => void this.check(true), 6 * 3600_000)
   }
 
@@ -75,6 +79,7 @@ export class Updater extends EventEmitter {
   }
 
   async check(silent = false) {
+    if (silent && this.mode === 'off') return this.state
     if (!this.supported) {
       this.set({ status: 'unsupported' })
       return this.state

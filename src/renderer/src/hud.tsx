@@ -8,7 +8,7 @@ import { api, IPC } from './api'
 import { bootstrap, useApp, useT } from './store'
 import { applyTheme } from './theme'
 // microphone capture + speech playback live in this always-present window
-if (!new URLSearchParams(location.search).has('noaudio')) void import('./audio')
+void import('./audio')
 
 function Hud() {
   const ready = useApp((s) => s.ready)

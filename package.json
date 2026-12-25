@@ -1,12 +1,15 @@
 {
   "name": "jarvis-assistant",
   "productName": "Jarvis",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Voice-first AI desktop assistant powered by the opencode agent harness",
   "main": "out/main/index.js",
   "author": "Jarvis contributors",
   "license": "MIT",
-  "repository": {"type": "git", "url": "https://github.com/levandos1/jarvis-agent.git"},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/levandos1/jarvis-agent.git"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -66,6 +69,14 @@
       "out/main/**"
     ],
     "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      },
       {
         "from": "resources",
         "to": ".",

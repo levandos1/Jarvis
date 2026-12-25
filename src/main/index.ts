@@ -1,6 +1,6 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer, net } from 'electron'
 import { join } from 'path'
-import { existsSync, writeFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { IPC, DEFAULT_SETTINGS, type Settings, type SetupProgress } from '../shared/types'
 import { Assistant } from './assistant'
 import { dataDir } from './store'
@@ -9,8 +9,8 @@ import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
 
-// promo capture / tests: run with a throw-away profile so the real data is never touched
-if (process.env.JARVIS_USERDATA) app.setPath('userData', process.env.JARVIS_USERDATA)
+// Optional isolated profile for development only.
+if (!app.isPackaged && process.env.JARVIS_USERDATA) app.setPath('userData', process.env.JARVIS_USERDATA)
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
@@ -72,11 +72,9 @@ function iconImage() {
 
 function createMain() {
   const s = assistant.settings()
-  const promo = !!process.env.JARVIS_PROMO // off-screen rendering for the promo video (src/main/promo.ts)
   mainWin = new BrowserWindow({
-    width: promo ? 1080 : 1180,
-    height: promo ? 1920 : 760,
-    useContentSize: promo,
+    width: 1180,
+    height: 760,
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -84,7 +82,7 @@ function createMain() {
     backgroundColor: '#05080d',
     title: 'Jarvis',
     icon: iconImage(),
-    webPreferences: { preload: preloadPath(), backgroundThrottling: false, offscreen: promo }
+    webPreferences: { preload: preloadPath(), backgroundThrottling: false }
   })
   mainWin.on('ready-to-show', () => {
     if (!s.startMinimized) mainWin?.show()
@@ -143,7 +141,6 @@ function syncHud() {
     const b = hudWin.getBounds()
     overlaps = a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
   }
-  if (process.env.JARVIS_DEBUG_HUD) console.log('[hud]', JSON.stringify({ overlaps, visible: hudWin.isVisible(), mainFocused: !!mainWin && !mainWin.isDestroyed() && mainWin.isFocused(), mainVisible: !!mainWin && !mainWin.isDestroyed() && mainWin.isVisible(), bounds: hudWin.getBounds(), onTop: hudWin.isAlwaysOnTop() }))
   if (overlaps) {
     if (hudWin.isVisible()) hudWin.hide()
   } else {
@@ -193,7 +190,7 @@ function createHud() {
       syncHud()
     })
   hudWin.on('hide', () => setTimeout(syncHud, 400)) // never stay hidden while nothing justifies it
-  void hudWin.loadURL(rendererUrl('hud.html') + (process.env.JARVIS_PROMO ? '?noaudio=1' : '')) // promo capture must never listen to the room
+  void hudWin.loadURL(rendererUrl('hud.html'))
 }
 
 
@@ -479,90 +476,6 @@ function wireAssistantEvents() {
   assistant.on('earcon', (kind: string) => hudWin?.webContents.send('audio:earcon', kind))
 }
 
-async function debugPrompts(list: string[]) {
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  while (assistant.opencode.status !== 'ready') await wait(500)
-  if (process.env.JARVIS_AUTOYES) assistant.on('permission', (r: any) => setTimeout(() => void assistant.replyPermission(r.id, r.options?.[0] ?? 'once'), 1800))
-  assistant.on('chat', (it: any) => {
-    if (it.kind === 'assistant' && !it.done) return
-    const body = it.kind === 'tool' ? `${it.tool.tool} [${it.tool.status}] ${JSON.stringify(it.tool.input ?? {}).slice(0, 160)} -> ${(it.tool.output ?? '').slice(0, 700).split('\n').join(' | ')}` : it.text
-    console.log(`[e2e] ${it.kind}: ${body}`)
-  })
-  if (process.env.JARVIS_ABORT_AFTER) setTimeout(() => { console.log('[e2e] *** ABORT'); void assistant.abortTask() }, Number(process.env.JARVIS_ABORT_AFTER))
-  for (const p of list) {
-    console.log('[e2e] >>> ' + p)
-    if (p.startsWith('!')) {
-      await assistant.handleCommand(p.slice(1), 'voice')
-      await wait(3500)
-      continue
-    }
-    await assistant.handleCommand(p, 'voice')
-    await new Promise<void>((r) => assistant.opencode.once('turnEnd', () => setTimeout(r, 1500)))
-  }
-  await mainWin?.webContents.executeJavaScript("window.__setPage && window.__setPage('assistant')")
-  await new Promise((r) => setTimeout(r, 800))
-  await new Promise((r) => setTimeout(r, 700))
-  if (process.env.JARVIS_SHOTS) writeFileSync(join(process.env.JARVIS_SHOTS, 'chat.png'), (await mainWin!.webContents.capturePage()).toPNG())
-  if (process.env.JARVIS_SHOTS) {
-    mainWin?.show()
-    mainWin?.setAlwaysOnTop(true, 'screen-saver') // a fullscreen video must not hide the window we are capturing
-    mainWin?.moveTop()
-    await new Promise((r) => setTimeout(r, 1200))
-    await assistant.win.call('screenshot', { path: join(process.env.JARVIS_SHOTS, 'chat-desktop.png') })
-    await mainWin?.webContents.executeJavaScript("document.querySelectorAll('.thread-bar .btn')[0]?.click(); document.querySelector('.think > button')?.click()")
-    await new Promise((r) => setTimeout(r, 900))
-    await assistant.win.call('screenshot', { path: join(process.env.JARVIS_SHOTS, 'process-desktop.png') })
-    mainWin?.setAlwaysOnTop(false)
-  }
-  console.log('[e2e] finished')
-}
-
-async function debugShots(dir: string) {
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  await wait(7000)
-  const shot = async (w: BrowserWindow | null, name: string) => {
-    if (!w || w.isDestroyed()) return
-    const img = await w.webContents.capturePage()
-    writeFileSync(join(dir, name + '.png'), img.toPNG())
-  }
-  for (const p of ['assistant', 'routines', 'memory', 'settings']) {
-    await mainWin?.webContents.executeJavaScript(`window.__setPage && window.__setPage('${p}')`)
-    await wait(900)
-    await shot(mainWin, 'main-' + p)
-    if (p === 'settings') {
-      for (let i = 0; i < 7; i++) {
-        await mainWin?.webContents.executeJavaScript(`document.querySelectorAll('.subnav-item')[${i}]?.click()`)
-        await wait(700)
-        await shot(mainWin, 'main-settings-' + i)
-      }
-    }
-  }
-  await shot(hudWin, 'hud')
-  if (process.env.JARVIS_OVERLAY) {
-    mainWin?.show()
-    const b = mainWin!.getBounds()
-    const sf = screen.getPrimaryDisplay().scaleFactor
-    await mainWin?.webContents.executeJavaScript("window.__setPage('assistant')")
-    assistant.emit('permission', { id: 'ask-demo', kind: 'question', title: 'Мне нужно смотреть на экран и управлять мышью и клавиатурой. Разрешаете на этот чат?', options: ['Разрешить для чата', 'Отклонить'] })
-    await wait(1200)
-    await shot(hudWin, 'hud-permission')
-    await shot(mainWin, 'chat-permission')
-    await assistant.win.call('screenshot', { path: join(dir, 'desktop-permission.png') })
-    assistant.emit('permissionClose', 'ask-demo')
-    await wait(500)
-    await assistant.overlay.setControl(true, 'управляет компьютером · Ctrl+Alt+K — стоп')
-    await assistant.overlay.show([
-      { x: (b.x + 100) * sf, y: (b.y + 60) * sf, w: 360 * sf, h: 60 * sf, label: 'Orb — current state', shape: 'box' },
-      { x: (b.x + 700) * sf, y: (b.y + 500) * sf, w: 200 * sf, h: 40 * sf, label: 'Try this', shape: 'underline' }
-    ])
-    await wait(1600)
-    await assistant.win.call('screenshot', { path: join(dir, 'overlay.png') })
-    assistant.overlay.clear()
-    await assistant.overlay.setControl(false)
-  }
-  console.log('[shots] done')
-}
-
 app.on('second-instance', showMain)
 app.on('before-quit', () => {
   quitting = true
@@ -585,146 +498,4 @@ app.whenReady().then(async () => {
   void autoInstall()
   updater.init(assistant.settings().autoUpdate)
   updater.on('state', (st) => broadcast('update:changed', st))
-  if (process.env.JARVIS_TEST_WAIT) {
-    await new Promise((r) => setTimeout(r, 4000))
-    const c = assistant.mcp.computer
-    const t0 = Date.now()
-    const r = await c.waitStable({ timeoutSec: 12, epoch: c.begin() })
-    console.log(`[wait-test] stable=${r.stable} waited=${r.waitedMs}ms total=${Date.now() - t0}ms title="${r.title}"`)
-  }
-  if (process.env.JARVIS_FEED) {
-    // feed 16 kHz mono wav files through the real engine (worker + ASR child) and log what comes out
-    const { readFileSync } = await import('fs')
-    assistant.speech.on('event', (e: any) => {
-      if (e.type !== 'partial') console.log('[feed]', JSON.stringify(e).slice(0, 260))
-    })
-    await new Promise((r) => setTimeout(r, 4000))
-    for (const f of (process.env.JARVIS_FEED as string).split(';')) {
-      const b = readFileSync(f)
-      const pcm = new Int16Array(b.buffer.slice(b.byteOffset + 44, b.byteOffset + b.length - ((b.length - 44) % 2)))
-      const all = new Float32Array(16000 * 2 + pcm.length)
-      for (let i = 0; i < pcm.length; i++) all[16000 + i] = pcm[i] / 32768
-      console.log('[feed] >>>', f)
-      for (let o = 0; o < all.length; o += 1600) {
-        assistant.speech.feed(all.slice(o, o + 1600).buffer)
-        await new Promise((r) => setTimeout(r, 8))
-      }
-      await new Promise((r) => setTimeout(r, 4000))
-    }
-    console.log('[feed] done')
-  }
-  if (process.env.JARVIS_TEST_UPDATE) {
-    // dev: walk the update window through available → downloading → downloaded with fake data
-    const set = (p: object) => {
-      updater.state = { ...updater.state, ...p }
-      updater.emit('state', updater.state)
-    }
-    set({ status: 'available', version: '1.3.0', notes: '- Новый установщик\n- Окно обновлений в стиле Jarvis\n- Обновления ставятся тихо' })
-    const snap = async (name: string) => {
-      await new Promise((r) => setTimeout(r, 700))
-      const img = await updateWin?.webContents.capturePage()
-      if (img && process.env.JARVIS_TEST_UPDATE!.length > 2) writeFileSync(join(process.env.JARVIS_TEST_UPDATE!, `update-${name}.png`), img.toPNG())
-    }
-    showUpdateWindow()
-    await new Promise((r) => setTimeout(r, 3000))
-    await snap('available')
-    for (let p = 0; p <= 100; p += 5) {
-      set({ status: 'downloading', percent: p, bytesPerSecond: 24_000_000 })
-      await new Promise((r) => setTimeout(r, 200))
-      if (p === 60) await snap('downloading')
-    }
-    set({ status: 'downloaded' })
-    await snap('downloaded')
-  }
-  if (process.env.JARVIS_TEST_OVERLAY) {
-    // dev: show the "Jarvis is controlling the PC" overlay for 8 s (check that it stays see-through)
-    await new Promise((r) => setTimeout(r, 4000))
-    console.log('[overlay-test] on')
-    await assistant.overlay.setControl(true, 'управляет компьютером · Ctrl+Alt+K — стоп')
-    await new Promise((r) => setTimeout(r, 8000))
-    await assistant.overlay.setControl(false)
-    console.log('[overlay-test] off')
-  }
-  if (process.env.JARVIS_TEST_DOCS) {
-    // dev / packaged self-test of the document toolkit: diagram, image search, deck, PDF, read back
-    const out = process.env.JARVIS_TEST_DOCS
-    const d = await import('./docs')
-    const step = async (name: string, f: () => Promise<unknown>) => {
-      try {
-        console.log(`[docs-test] ${name}: ${String(await f()).split('\n')[0]}`)
-      } catch (e: any) {
-        console.log(`[docs-test] ${name}: FAIL ${e?.message || e}`)
-      }
-    }
-    await step('diagram', async () => (await d.makeDiagram('flowchart LR\n  A["Голос"] --> B["Агент"] --> C["Документ"]', 'midnight', 1000, join(out, 'diagram.png'))).path)
-    let img = ''
-    await step('images', async () => ((img = (await d.findImages('Moscow Kremlin', 1, 'landscape'))[0].path), img))
-    await step('deck', () => d.createDeck({ title: 'Self-test', theme: 'clean', slides: [{ layout: 'title' }, { layout: 'diagram', title: 'Схема', diagram: 'pie title Доли\n  "A" : 60\n  "B" : 40' }, { layout: 'image', title: 'Фото', image: img }] }, { path: join(out, 'self-test.pptx'), overwrite: true }))
-    await step('pdf', () => d.createDocument({ title: 'Self-test', template: 'modern', blocks: [{ type: 'paragraph', text: 'PDF ok' }, { type: 'diagram', mermaid: 'flowchart TD\n  A --> B', caption: 'Схема' }] }, 'pdf', { path: join(out, 'self-test.pdf'), overwrite: true }))
-    await step('read pdf', () => d.readDocument(join(out, 'self-test.pdf'), 200))
-    await step('read pptx', () => d.readDocument(join(out, 'self-test.pptx'), 200))
-    console.log('[docs-test] done')
-  }
-  if (process.env.JARVIS_TEST_CMD) {
-    // dev: run typed commands through the real agent one after another ("cmd one;;cmd two") and log each turn's end
-    await new Promise((r) => setTimeout(r, 5000))
-    for (const cmd of process.env.JARVIS_TEST_CMD.split(';;')) {
-      const t0 = Date.now()
-      const done = new Promise<void>((r) => assistant.opencode.once('turnEnd', () => r()))
-      console.log('[cmd-test] >>>', cmd)
-      if (process.env.JARVIS_TEST_FAKE_LIMIT) {
-        // pretend the free model just hit its quota (as opencode reports it) to exercise the free-model fallback
-        assistant.opencode.once('turnStart', () =>
-          setTimeout(() => (assistant.opencode as any).onRetry({ type: 'retry', message: 'Free usage exceeded, subscribe to Go', action: { reason: 'free_tier_limit' }, next: Date.now() + 3_600_000 }), 300)
-        )
-      }
-      void assistant.handleCommand(cmd, 'text')
-      await Promise.race([done, new Promise((r) => setTimeout(r, 15 * 60_000))])
-      console.log(`[cmd-test] turn done in ${Math.round((Date.now() - t0) / 1000)} s`)
-    }
-    console.log('[cmd-test] all done')
-  }
-  if (process.env.JARVIS_TEST_SAY) {
-    await new Promise((r) => setTimeout(r, 5000))
-    const st = assistant.settings()
-    console.log('[say-test] voices:', st.voiceRu, st.voiceEn)
-    for (const line of ['Добрый вечер, сэр. Все системы работают в штатном режиме.', 'Good evening, sir. Everything is in order.']) {
-      const t0 = Date.now()
-      await assistant.say(line)
-      console.log(`[say-test] "${line.slice(0, 24)}…" done in ${Date.now() - t0}ms`)
-    }
-  }
-  if (process.env.JARVIS_TEST_ACK) {
-    await new Promise((r) => setTimeout(r, 6000))
-    for (const lang of ['ru', 'ru', 'en', 'en']) {
-      const t0 = Date.now()
-      await assistant.ack(lang)
-      console.log(`[ack-test] ${lang} played in ${Date.now() - t0}ms`)
-      await new Promise((r) => setTimeout(r, 400))
-    }
-  }
-  if (process.env.JARVIS_TEST_CLONE) {
-    const t0 = Date.now()
-    assistant.xtts
-      .synth('Добрый вечер, сэр.', 'ru', 1)
-      .then((b) => console.log(`[clone-test] OK ${b.length} bytes in ${Date.now() - t0}ms`))
-      .catch((e) => console.log('[clone-test] FAILED', e.message))
-  }
-  if (process.env.JARVIS_NARROW) {
-    await new Promise((r) => setTimeout(r, 9000))
-    mainWin?.setMinimumSize(560, 600)
-    mainWin?.setSize(680, 760)
-    await new Promise((r) => setTimeout(r, 1200))
-    await mainWin?.webContents.executeJavaScript("window.__setPage('assistant'); window.__demoLong(); setTimeout(() => { const f=document.querySelector('.feed'); f && (f.scrollTop=f.scrollHeight) }, 300)")
-    await new Promise((r) => setTimeout(r, 800))
-    writeFileSync(join(process.env.JARVIS_NARROW, 'narrow.png'), (await mainWin!.webContents.capturePage()).toPNG())
-    const info = await mainWin?.webContents.executeJavaScript("(() => { const m=[...document.querySelectorAll('.msg.assistant')].pop(); if(!m) return 'no msg'; const c=m.querySelector('.clamp'); const b=m.querySelector('.more'); const r=(e)=>e&&JSON.stringify(e.getBoundingClientRect()); return 'msg '+r(m)+' clamp '+r(c)+' more '+r(b)+' display:'+getComputedStyle(m).display })()")
-    console.log('[narrow]', info)
-    await mainWin?.webContents.executeJavaScript("document.querySelectorAll('.thread-bar .btn')[0]?.click()")
-    await new Promise((r) => setTimeout(r, 1200))
-    writeFileSync(join(process.env.JARVIS_NARROW, 'drawer.png'), (await mainWin!.webContents.capturePage()).toPNG())
-  }
-  if (process.env.JARVIS_PROMO) void import('./promo').then((m) => m.runPromo({ win: () => mainWin!, assistant, out: process.env.JARVIS_PROMO! }))
-  if (process.env.JARVIS_SHOTS) void debugShots(process.env.JARVIS_SHOTS)
-  if (process.env.JARVIS_PROMPTS) void debugPrompts(JSON.parse(process.env.JARVIS_PROMPTS))
 })

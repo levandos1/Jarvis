@@ -21,44 +21,6 @@ function App() {
 
   useEffect(() => {
     void bootstrap({ chat: true })
-    ;(window as any).__setPage = (p: any) => useApp.getState().setPage(p)
-    ;(window as any).__app = useApp
-    ;(window as any).__demoLong = () =>
-      useApp.setState((st) => ({
-        chat: [
-          ...st.chat,
-          { id: 'demo0', kind: 'user', via: 'voice', at: Date.now(), text: 'Проверь версию node и расскажи что ты умеешь' },
-          { id: 'demoT', kind: 'thinking', done: true, ms: 1800, at: Date.now(), text: 'Пользователь просит версию node и список возможностей. Сначала вызову bash для node -v, затем list_apps, потом коротко озвучу итог и дам подробности текстом.' },
-          { id: 'demoB', kind: 'tool', at: Date.now(), tool: { id: 'demoB', tool: 'bash', status: 'completed', ms: 3900, input: { command: 'node -v; npm -v' }, output: 'v24.14.0 / npm 11.9.0' } },
-          { id: 'demoA', kind: 'tool', at: Date.now(), tool: { id: 'demoA', tool: 'jarvis_list_apps', status: 'completed', ms: 1100, input: {}, output: 'claude -- running; Discord -- running' } },
-          {
-            id: 'demo1',
-            kind: 'assistant',
-            done: true,
-            at: Date.now(),
-            text: `## 1. Node.js
-
-\`\`\`
-node: v24.14.0
-npm: 11.9.0
-npx: 11.9.0
-\`\`\`
-
-Стек свежий, LTS-ветка.
-
-## 2. Что я умею
-
-- Вижу экран через дерево доступности
-- Управляю приложениями
-- Помню факты о вас
-- Выполняю голосовые команды
-- Ищу в сети
-- Пишу код
-- Открываю приложения и сайты
-- Читаю и правлю файлы`
-          }
-        ]
-      }))
   }, [])
   useEffect(() => applyTheme(settings.accent, settings.theme), [settings.accent, settings.theme])
 
