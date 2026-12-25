@@ -6,6 +6,7 @@
   "main": "out/main/index.js",
   "author": "Jarvis contributors",
   "license": "MIT",
+  "repository": {"type": "git", "url": "https://github.com/levandos1/jarvis-agent.git"},
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -112,10 +113,11 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "madonchik123",
-        "repo": "jarvis-agent"
+        "owner": "levandos1",
+        "repo": "jarvis-agent",
+        "private": true
       }
     ]
   },
-  "homepage": "https://github.com/madonchik123/jarvis-agent"
+  "homepage": "https://github.com/levandos1/jarvis-agent"
 }

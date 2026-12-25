@@ -47,7 +47,7 @@ jobs:
           $notes = @"
           ## Jarvis $tag — Windows
 
-          **Download [Jarvis-Installer.exe](https://github.com/madonchik123/jarvis-agent/releases/latest/download/Jarvis-Installer.exe)** (≈ 0.3 MB) and run it — it fetches the latest version, verifies it and installs (Windows 10/11 x64).
+          **Download the full Jarvis-Setup-*.exe from [Releases](https://github.com/levandos1/jarvis-agent/releases)** while signed in to GitHub. The web installer requires public or authenticated release access.
           Offline / fallback: **Jarvis-Setup-*.exe** (the full package; also used by auto-update).
           Both are unsigned, so SmartScreen may warn: *More info → Run anyway*.
 

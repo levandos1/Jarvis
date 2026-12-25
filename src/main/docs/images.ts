@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { imageSize } from './spec'
 
-const UA = 'JarvisAssistant/1.2 (https://github.com/madonchik123/jarvis-agent)'
+const UA = 'JarvisAssistant/1.2 (https://github.com/levandos1/jarvis-agent)'
 
 export interface FoundImage {
   path: string
