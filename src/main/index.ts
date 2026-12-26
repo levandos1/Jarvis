@@ -1,7 +1,7 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer, net } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
-import { IPC, DEFAULT_SETTINGS, type Settings, type SetupProgress } from '../shared/types'
+import { IPC, type Settings, type SetupProgress } from '../shared/types'
 import { Assistant } from './assistant'
 import { dataDir } from './store'
 import { listAssets, installAsset } from './models'
@@ -247,8 +247,7 @@ function applySettings(patch: Partial<Settings>) {
   const before = assistant.settings()
   const next = assistant.settingsStore.set(patch)
   broadcast(IPC.settingsChanged, next)
-  if (patch.sttModel && patch.sttModel !== before.sttModel) assistant.speech.restart()
-  else if ('wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'sttLanguage' in patch) assistant.speech.updateConfig()
+  if ((patch.sttModel && patch.sttModel !== before.sttModel) || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'sttLanguage' in patch) assistant.speech.updateConfig()
   if (patch.apiKey !== undefined && patch.apiKey !== before.apiKey) void assistant.opencode.applyAuth().then(() => assistant.opencode.listModels(true))
   if ((patch.permissionMode && patch.permissionMode !== before.permissionMode) || (patch.cwd !== undefined && patch.cwd !== before.cwd) || (patch.customProvider && JSON.stringify(patch.customProvider) !== JSON.stringify(before.customProvider)) || (patch.connectors && JSON.stringify(patch.connectors) !== JSON.stringify(before.connectors)))
     void assistant.opencode.restart()
@@ -260,10 +259,6 @@ function applySettings(patch: Partial<Settings>) {
     syncHud()
   }
   if (patch.cloneIdleMinutes !== undefined) assistant.xtts.idleMinutes = patch.cloneIdleMinutes
-  if ('fishApiKey' in patch || 'fishVoiceRu' in patch || 'fishVoiceEn' in patch || 'fishModel' in patch) {
-    assistant.resetFishState()
-    assistant.prewarmVoices()
-  }
   if (patch.voiceRu || patch.voiceEn) assistant.prewarmVoices()
   assistant.emitStatus()
   return next
@@ -327,15 +322,6 @@ function wireIpc() {
     await assistant.opencode.mcpSignOut(String(id))
     return assistant.opencode.mcpStatus()
   })
-  ipcMain.handle('voice:serverHealth', async () => {
-    try {
-      const base = (assistant.settings().ttsServerUrl || DEFAULT_SETTINGS.ttsServerUrl).replace(/\/+$/, '')
-      const r = await net.fetch(base + '/api/health', { signal: AbortSignal.timeout(8000) })
-      return await r.json()
-    } catch (e: any) {
-      return { ok: false, notice: '' }
-    }
-  })
   ipcMain.handle('providers:list', async () => {
     await assistant.opencode.wake()
     return assistant.opencode.providers()
@@ -372,10 +358,7 @@ function wireIpc() {
     return img?.toPNG()
   })
   ipcMain.handle('voice:extra', () => {
-    const s = assistant.settings()
     const out: { id: string; name: string; lang: 'ru' | 'en' | 'both' }[] = []
-    if (s.fishApiKey) out.push({ id: 'fish:ru', name: 'Fish Audio — Jarvis (RU, cloud)', lang: 'ru' })
-    if (s.fishApiKey) out.push({ id: 'fish:en', name: 'Fish Audio — Jarvis (EN, cloud)', lang: 'en' })
     if (assistant.xtts.available()) out.push({ id: 'xtts:jarvis', name: 'Jarvis — cloned from your clips (local GPU, RU + EN)', lang: 'both' })
     return out
   })

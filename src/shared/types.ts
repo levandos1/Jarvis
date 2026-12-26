@@ -36,20 +36,9 @@ export interface Settings {
   autoUpdate: 'ask' | 'auto' | 'off'
   visionModel: string
   cloneOffered: boolean
-  /** where the Jarvis voice comes from: the free shared server, your own Fish Audio key, or local engines (Piper / clone) */
-  voiceMode: 'server' | 'custom' | 'local'
-  ttsServerUrl: string
-  /** anonymous id of this installation (free voice server rate limits) */
-  installId: string
-  voiceModeSet: boolean
-  fishApiKey: string
-  fishModel: string
-  fishVoiceRu: string
-  fishVoiceEn: string
   customProvider: { enabled: boolean; name: string; baseURL: string; apiKey: string; models: string }
   /** MCP connectors (Gmail, Calendar, GitHub, Notion, …): extra tools for the agent */
   connectors: ConnectorConfig[]
-  fishOffered: boolean
   cloneIdleMinutes: number
   sttV2: boolean
   wakeAck: 'always' | 'wake-only' | 'off'
@@ -69,8 +58,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sttModel: 'parakeet-en',
   sttLanguage: 'auto',
   voiceEnabled: true,
-  voiceRu: 'fish:ru',
-  voiceEn: 'fish:en',
+  voiceRu: 'ru_RU-denis-medium',
+  voiceEn: 'jarvis-high',
   voiceSpeed: 1,
   voiceVolume: 0.9,
   voiceFx: true,
@@ -90,18 +79,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoUpdate: 'ask',
   visionModel: 'auto',
   cloneOffered: false,
-  voiceMode: 'server',
-  ttsServerUrl: 'https://jarvis-tts-jade.vercel.app',
-  installId: '',
-  voiceModeSet: false,
-  fishApiKey: '',
-  fishModel: 's2.1-pro-free',
-  // public Jarvis voice ids on Fish Audio (not secrets) — shipped as defaults
-  fishVoiceRu: '680d74fbef69419f87cfc70f092a1451',
-  fishVoiceEn: '14129c3e320149449d6bada6862f7338',
   customProvider: { enabled: false, name: 'Custom', baseURL: '', apiKey: '', models: '' },
   connectors: [],
-  fishOffered: false,
   cloneIdleMinutes: 10,
   sttV2: false,
   wakeAck: 'always',

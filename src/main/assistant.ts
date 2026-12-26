@@ -1,8 +1,7 @@
 import { EventEmitter } from 'events'
 import { app, screen } from 'electron'
 import { join } from 'path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { createHash, randomUUID } from 'crypto'
+import { existsSync, readFileSync } from 'fs'
 import { spawn } from 'child_process'
 import { DEFAULT_SETTINGS } from '../shared/types'
 import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, ToolEvent } from '../shared/types'
@@ -85,7 +84,6 @@ export class Assistant extends EventEmitter implements Hub {
   private watchdog: NodeJS.Timeout | null = null
   private ackCache = new Map<string, Buffer>()
   private lastAck = ''
-  private fishWarned = false
   private sayChain: Promise<void> = Promise.resolve()
   private sayEpoch = 0
   private askQueue: Promise<string> = Promise.resolve('')
@@ -99,8 +97,7 @@ export class Assistant extends EventEmitter implements Hub {
     this.tts = new Tts(
       { piperExe: pathsFor(base).piperExe, voice: (id) => pathsFor(base).voice(id) },
       join(this.tmpDir, 'tts'),
-      this.xtts,
-      () => ({ mode: this.settings().voiceMode, serverUrl: this.settings().ttsServerUrl.trim() || DEFAULT_SETTINGS.ttsServerUrl, installId: this.settings().installId, apiKey: this.settings().fishApiKey.trim(), model: this.settings().fishModel.trim() || 's2.1-pro-free', voiceRu: this.settings().fishVoiceRu.trim() || DEFAULT_SETTINGS.fishVoiceRu, voiceEn: this.settings().fishVoiceEn.trim() || DEFAULT_SETTINGS.fishVoiceEn })
+      this.xtts
     )
     this.xtts.idleMinutes = this.settings().cloneIdleMinutes
     this.xtts.on('state', (st) => {
@@ -122,27 +119,9 @@ export class Assistant extends EventEmitter implements Hub {
       const hasParakeet = existsSync(pathsFor(dataDir()).parakeetDir)
       this.settingsStore.set({ sttV2: true, ...(hasParakeet ? { sttModel: 'parakeet-en' as const } : {}) })
     }
-    // one-time: name this installation (free voice server limits) and pick the voice source from what was configured before
-    {
-      const f = this.settings()
-      if (!f.installId) this.settingsStore.set({ installId: randomUUID() })
-      if (!f.voiceModeSet) {
-        const mode = f.voiceRu.startsWith('fish:') ? (f.fishApiKey ? 'custom' : 'server') : 'local'
-        this.settingsStore.set({ voiceModeSet: true, voiceMode: mode })
-      }
-    }
-    // a Fish Audio key with voice ids configured: make Fish the speaking voice (still switchable in Settings)
-    {
-      const f = this.settings()
-      if (f.fishApiKey && f.fishVoiceRu && f.fishVoiceEn && !f.fishOffered) {
-        this.settingsStore.set({ fishOffered: true, voiceRu: 'fish:ru', voiceEn: 'fish:en' })
-      }
-    }
     // first run with the cloned-voice engine installed: make it the default voice (still switchable in Settings)
     if (this.xtts.available() && !this.settings().cloneOffered) {
-      // only switches when the user already chose local voices; the free server stays the default otherwise
-      const local = this.settings().voiceMode === 'local'
-      this.settingsStore.set({ cloneOffered: true, ...(local ? { voiceRu: 'xtts:jarvis', voiceEn: 'xtts:jarvis' } : {}) })
+      this.settingsStore.set({ cloneOffered: true, voiceRu: 'xtts:jarvis', voiceEn: 'xtts:jarvis' })
     }
     this.opencode = new Opencode(() => this.settings(), { mcpUrl: this.mcp.url, mcpToken: this.mcp.token }, this.threads)
     this.opencode.on('reset', () => this.emit('chatReset'))
@@ -214,11 +193,6 @@ export class Assistant extends EventEmitter implements Hub {
     void this.opencode.start()
     this.prewarmVoices()
     this.emitStatus()
-  }
-
-  resetFishState() {
-    this.fishWarned = false
-    for (const k of [...this.ackCache.keys()]) if (k.startsWith('fish:')) this.ackCache.delete(k)
   }
 
   prewarmVoices() {
@@ -329,14 +303,6 @@ export class Assistant extends EventEmitter implements Hub {
     }
   }
 
-  /** Remote (paid/quota) voices keep their acknowledgement lines on disk. */
-  private ackDiskPath(voice: string, line: string): string | null {
-    if (!voice.startsWith('fish:')) return null
-    const id = voice === 'fish:en' ? this.settings().fishVoiceEn : this.settings().fishVoiceRu
-    const h = createHash('sha1').update(`${voice}|${id}|${this.settings().fishModel}|${line}`).digest('hex').slice(0, 16)
-    return join(dataDir(), 'ack-cache', `${h}.wav`)
-  }
-
   private isAckEcho(text: string): boolean {
     const t = normalize(text)
     if (!t || t.length > 40) return false
@@ -354,22 +320,13 @@ export class Assistant extends EventEmitter implements Hub {
         const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
         if (!this.tts.available(voice)) continue
         if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') continue
-        if (lang === 'ru' && (voice.startsWith('xtts:') || voice.startsWith('fish:')) && this.realAckClips().length) continue // real clips are used instead
+        if (lang === 'ru' && voice.startsWith('xtts:') && this.realAckClips().length) continue // real clips are used instead
         for (const line of Assistant.ACK[lang]) {
           const key = `${voice}|${line}`
           if (this.ackCache.has(key)) continue
           try {
-            const disk = this.ackDiskPath(voice, line)
-            if (disk && existsSync(disk)) {
-              this.ackCache.set(key, readFileSync(disk))
-              continue
-            }
             const wav = await this.tts.synth(line, voice, s.voiceSpeed, lang)
             this.ackCache.set(key, wav)
-            if (disk) {
-              mkdirSync(join(dataDir(), 'ack-cache'), { recursive: true })
-              writeFileSync(disk, wav)
-            }
           } catch {}
         }
       }
@@ -388,7 +345,7 @@ export class Assistant extends EventEmitter implements Hub {
     let wav: Buffer | undefined
     let label = ''
     try {
-      const real = lang === 'ru' && (voice.startsWith('xtts:') || voice.startsWith('fish:')) ? this.realAckClips() : []
+      const real = lang === 'ru' && voice.startsWith('xtts:') ? this.realAckClips() : []
       if (real.length) {
         const pool = real.filter((r) => r.text !== this.lastAck)
         const pick = pool[Math.floor(Math.random() * pool.length)] ?? real[0]
@@ -701,12 +658,8 @@ export class Assistant extends EventEmitter implements Hub {
           try {
             return await this.tts.synth(t, voice, s.voiceSpeed, lang)
           } catch (e) {
-            if (!voice.startsWith('xtts:') && !voice.startsWith('fish:')) throw e
-            console.warn('[tts] remote voice failed, falling back to Piper:', (e as Error).message)
-            if (voice.startsWith('fish:') && !this.fishWarned) {
-              this.fishWarned = true
-              this.emit('chat', { id: uid(), kind: 'system', text: '⚠ ' + (e as Error).message + ' — using the local voice', at: Date.now() } satisfies ChatItem)
-            }
+            if (!voice.startsWith('xtts:')) throw e
+            console.warn('[tts] cloned voice failed, falling back to Piper:', (e as Error).message)
             const fb = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
             return this.tts.synth(t, fb, s.voiceSpeed, lang)
           }

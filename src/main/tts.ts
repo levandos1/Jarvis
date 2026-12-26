@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { join, dirname } from 'path'
 import { EventEmitter } from 'events'
 import type { XttsSidecar } from './xtts'
-import { fishSynth, serverSynth, type FishConfig } from './fish'
 import { resourcePath } from './paths'
 
 /** Piper needs the VC++ runtime; the app ships it in resources/native/vcrt for PCs without the redistributable. */
@@ -49,7 +48,10 @@ class PiperVoice {
         job?.resolve(line)
       }
     })
-    p.stderr.on('data', () => {})
+    p.stderr.on('data', (d) => {
+      const msg = d.toString().trim()
+      if (msg) console.warn(`[piper:${this.id}]`, msg)
+    })
     p.on('exit', () => {
       this.proc = null
       for (const j of this.queue.splice(0)) j.reject(new Error('piper exited'))
@@ -98,8 +100,7 @@ export class Tts extends EventEmitter {
   constructor(
     private paths: { piperExe: string; voice: (id: string) => string },
     private tmpRoot: string,
-    private xtts?: XttsSidecar,
-    private fish?: () => FishConfig
+    private xtts?: XttsSidecar
   ) {
     super()
     rmSync(tmpRoot, { recursive: true, force: true })
@@ -107,23 +108,12 @@ export class Tts extends EventEmitter {
   }
 
   available(voiceId: string) {
-    if (voiceId.startsWith('fish:')) {
-      const f = this.fish?.()
-      if (!f || f.mode === 'local') return false
-      if (f.mode === 'server') return !!f.serverUrl
-      return !!f.apiKey && !!(voiceId === 'fish:en' ? f.voiceEn : f.voiceRu)
-    }
     if (voiceId.startsWith('xtts:')) return !!this.xtts?.available()
     return existsSync(this.paths.piperExe) && existsSync(this.paths.voice(voiceId))
   }
 
-  /** Synthesise one sentence → returns audio bytes (wav, or mp3 from the free server). */
+  /** Synthesise one sentence → returns audio bytes (wav). */
   async synth(text: string, voiceId: string, speed = 1, lang: 'ru' | 'en' = 'ru'): Promise<Buffer> {
-    if (voiceId.startsWith('fish:')) {
-      const f = this.fish!()
-      const l = voiceId === 'fish:en' ? 'en' : 'ru'
-      return f.mode === 'server' ? serverSynth(f, text, l, speed) : fishSynth(f, text, l, speed)
-    }
     if (voiceId.startsWith('xtts:')) return this.xtts!.synth(text, lang, speed)
     let v = this.voices.get(voiceId)
     if (!v) {
@@ -138,7 +128,6 @@ export class Tts extends EventEmitter {
   }
 
   warm(voiceId: string) {
-    if (voiceId.startsWith('fish:')) return // cloud: nothing to load
     if (voiceId.startsWith('xtts:')) {
       if (this.available(voiceId)) void this.xtts!.ensure().catch(() => {})
       return

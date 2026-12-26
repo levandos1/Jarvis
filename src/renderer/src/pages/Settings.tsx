@@ -135,12 +135,6 @@ export function SettingsPage() {
     void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
     return api.on('update:changed', (u: UpdateState) => setUpd(u))
   }, [])
-  const [serverHealth, setServerHealth] = useState<{ ok: boolean; notice?: string } | null>(null)
-  useEffect(() => {
-    if (s.voiceMode !== 'server') return
-    setServerHealth(null)
-    api.invoke('voice:serverHealth').then((h: any) => setServerHealth(h ?? { ok: false }))
-  }, [s.voiceMode, s.ttsServerUrl])
 
   useEffect(() => {
     navigator.mediaDevices
@@ -155,11 +149,19 @@ export function SettingsPage() {
   useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
   useEffect(() => {
     api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
-  }, [s.fishApiKey, s.fishVoiceRu, s.fishVoiceEn])
+  }, [])
 
   const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.installed)
   const ruVoices = voices.filter((v) => v.id.startsWith('ru_') || v.id.includes('-ru'))
   const enVoices = voices.filter((v) => v.id.startsWith('jarvis'))
+  const sttOptions: [Settings['sttModel'], string][] = (
+    [
+      ['parakeet-en', 'Parakeet'],
+      ['whisper-base', 'Whisper base'],
+      ['whisper-small', 'small'],
+      ['whisper-turbo', 'turbo']
+    ] as [Settings['sttModel'], string][]
+  ).filter(([id]) => assets.some((a) => a.id === id && a.installed))
   const preview = (voice: string, text: string) => api.invoke('voice:preview', text, voice)
 
   const modelList = models.length ? models : []
@@ -180,7 +182,7 @@ export function SettingsPage() {
     } catch {}
   }
   const cur = TABS.find((x) => x.id === tab)!
-  const engine = s.voiceRu.startsWith('fish:') ? 'fish' : s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'
+  const engine = s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'
 
   return (
     <div className="page">
@@ -333,9 +335,11 @@ export function SettingsPage() {
                       ))}
                     </select>
                   </Row>
-                  <Row label={t('settings.stt')}>
-                    <Seg value={s.sttModel} options={[['parakeet-en', 'Parakeet'], ['whisper-base', 'Whisper base'], ['whisper-small', 'small'], ['whisper-turbo', 'turbo']]} onChange={(v) => patch({ sttModel: v })} />
-                  </Row>
+                  {sttOptions.length > 0 && (
+                    <Row label={t('settings.stt')}>
+                      <Seg value={s.sttModel} options={sttOptions} onChange={(v) => patch({ sttModel: v })} />
+                    </Row>
+                  )}
                   <Row label={t('settings.sttLang')}>
                     <Seg value={s.sttLanguage} options={[['auto', 'Auto'], ['ru', 'RU'], ['en', 'EN']]} onChange={(v) => patch({ sttLanguage: v })} />
                   </Row>
@@ -351,30 +355,7 @@ export function SettingsPage() {
             {tab === 'voice' && (
               <>
                 <Group title={t('sg.engine')}>
-                  <Row label={t('voice.source')} hint={t('voice.source.' + s.voiceMode)} col>
-                    <Seg
-                      value={s.voiceMode}
-                      options={[
-                        ['server', t('voice.mode.server')],
-                        ['custom', t('voice.mode.custom')],
-                        ['local', t('voice.mode.local')]
-                      ]}
-                      onChange={(v) => {
-                        if (v === 'local') {
-                          const clone = extra.some((x) => x.id.startsWith('xtts'))
-                          patch({ voiceMode: 'local', voiceRu: clone ? 'xtts:jarvis' : 'ru_RU-denis-medium', voiceEn: clone ? 'xtts:jarvis' : 'jarvis-high' })
-                        } else patch({ voiceMode: v, voiceRu: 'fish:ru', voiceEn: 'fish:en' })
-                      }}
-                    />
-                  </Row>
-                  {s.voiceMode === 'server' && (
-                    <Row label={t('voice.serverStatus')}>
-                      <span className={'chip ' + (serverHealth?.ok ? 'ok' : serverHealth ? 'bad' : '')}>
-                        <span className="dot" /> {serverHealth ? (serverHealth.ok ? t('voice.server.ok') : serverHealth.notice || t('voice.server.down')) : '…'}
-                      </span>
-                    </Row>
-                  )}
-                  {s.voiceMode === 'local' && extra.some((x) => x.id.startsWith('xtts')) && (
+                  {extra.some((x) => x.id.startsWith('xtts')) && (
                     <Row label={t('voice.localEngine')}>
                       <Seg
                         value={s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
@@ -391,88 +372,42 @@ export function SettingsPage() {
                   </Row>
                 </Group>
 
-                {s.voiceMode === 'custom' && (
-                  <Group title={t('sg.fishCreds')} hint={t('settings.fishHint')}>
-                    <Row label={t('settings.fishKey')} col>
-                      <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-                        <input className="input" type="password" placeholder="sk-fish-…" defaultValue={s.fishApiKey} onBlur={(e) => e.target.value.trim() !== s.fishApiKey && patch({ fishApiKey: e.target.value.trim() })} />
-                        <button className="btn" onClick={() => openUrl('https://fish.audio/app/api-keys')}>
-                          {t('settings.fishGetKey')} ↗
-                        </button>
-                      </div>
-                    </Row>
-                    <Row label={t('settings.fishModel')}>
-                      <input className="input" defaultValue={s.fishModel} onBlur={(e) => patch({ fishModel: e.target.value.trim() || 's2.1-pro-free' })} />
-                    </Row>
-                    <Row label={t('settings.fishRu')}>
-                      <input className="input" defaultValue={s.fishVoiceRu} placeholder="reference_id" onBlur={(e) => patch({ fishVoiceRu: e.target.value.trim() })} />
-                    </Row>
-                    <Row label={t('settings.fishEn')}>
-                      <input className="input" defaultValue={s.fishVoiceEn} placeholder="reference_id" onBlur={(e) => patch({ fishVoiceEn: e.target.value.trim() })} />
-                    </Row>
-                  </Group>
-                )}
-
-                {s.voiceMode === 'local' ? (
                 <Group title={t('sg.voices')}>
-                    <Row label={t('settings.voiceRu')}>
-                      <select className="select" value={s.voiceRu} onChange={(e) => patch({ voiceRu: e.target.value })}>
-                        {extra.filter((v) => v.lang !== 'en' && !v.id.startsWith('fish')).map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                          </option>
-                        ))}
-                        {ruVoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button className="btn sm" onClick={() => preview(s.voiceRu, 'Добрый день, сэр. Все системы работают в штатном режиме.')}>
-                        {t('settings.preview')}
-                      </button>
-                    </Row>
-                    <Row label={t('settings.voiceEn')}>
-                      <select className="select" value={s.voiceEn} onChange={(e) => patch({ voiceEn: e.target.value })}>
-                        {extra.filter((v) => v.lang !== 'ru' && !v.id.startsWith('fish')).map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                          </option>
-                        ))}
-                        {enVoices.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button className="btn sm" onClick={() => preview(s.voiceEn, 'Good evening, sir. All systems are running at full capacity.')}>
-                        {t('settings.preview')}
-                      </button>
-                    </Row>
-                  </Group>
-                ) : (
-                  <Group title={t('sg.voices')}>
-                    <Row label={t('voice.preview')}>
-                      <button className="btn sm" onClick={() => preview(s.voiceRu, 'Добрый день, сэр. Все системы работают в штатном режиме.')}>
-                        RU · {t('settings.preview')}
-                      </button>
-                      <button className="btn sm" onClick={() => preview(s.voiceEn, 'Good evening, sir. All systems are running at full capacity.')}>
-                        EN · {t('settings.preview')}
-                      </button>
-                    </Row>
-                  </Group>
-                )}
-
-                {s.voiceMode === 'server' && (
-                  <details className="fold">
-                    <summary>{t('voice.advanced')}</summary>
-                    <Group>
-                      <Row label={t('voice.serverUrl')}>
-                        <input className="input" defaultValue={s.ttsServerUrl} onBlur={(e) => patch({ ttsServerUrl: e.target.value.trim() || 'https://jarvis-tts-jade.vercel.app' })} />
-                      </Row>
-                    </Group>
-                  </details>
-                )}
+                  <Row label={t('settings.voiceRu')}>
+                    <select className="select" value={s.voiceRu} onChange={(e) => patch({ voiceRu: e.target.value })}>
+                      {extra.filter((v) => v.lang !== 'en').map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                      {ruVoices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button className="btn sm" onClick={() => preview(s.voiceRu, 'Добрый день, сэр. Все системы работают в штатном режиме.')}>
+                      {t('settings.preview')}
+                    </button>
+                  </Row>
+                  <Row label={t('settings.voiceEn')}>
+                    <select className="select" value={s.voiceEn} onChange={(e) => patch({ voiceEn: e.target.value })}>
+                      {extra.filter((v) => v.lang !== 'ru').map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                      {enVoices.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button className="btn sm" onClick={() => preview(s.voiceEn, 'Good evening, sir. All systems are running at full capacity.')}>
+                      {t('settings.preview')}
+                    </button>
+                  </Row>
+                </Group>
 
                 <Group title={t('sg.playback')}>
                   <Row label={t('settings.speed')}>
