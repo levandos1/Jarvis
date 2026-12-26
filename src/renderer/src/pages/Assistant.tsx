@@ -405,12 +405,8 @@ export function AssistantPage() {
     <div className="page">
       <div className={'assistant-page' + (narrow ? ' narrow' : '')} ref={pageRef}>
         <div className="glass stage">
-          <div className="orb-frame">
-            <i className="c tl" />
-            <i className="c tr" />
-            <i className="c bl" />
-            <i className="c br" />
-            <Orb state={status.state} size={narrow ? 96 : 288} accent={settings.accent} />
+          <div className="orb-stage">
+            <Orb state={status.state} size={narrow ? 104 : 336} accent={settings.accent} variant={settings.orbStyle} />
           </div>
           <div className="state">{t('state.' + status.state)}</div>
           <div className="live">

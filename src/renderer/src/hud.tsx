@@ -60,7 +60,7 @@ function Hud() {
               onMouseLeave={() => api.send(IPC.window, 'hud-passthrough')}
               onClick={() => api.send(IPC.window, 'showMain')}
             >
-              <Orb state={status.state} size={orbSize} accent={settings.accent} compact />
+              <Orb state={status.state} size={orbSize} accent={settings.accent} variant={settings.orbStyle} compact />
             </motion.div>
           )}
         </AnimatePresence>

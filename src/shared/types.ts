@@ -1,5 +1,6 @@
 export type Lang = 'ru' | 'en'
 export type AssistantState = 'idle' | 'wake' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
+export type OrbStyle = 'holo' | 'radar'
 
 export interface Settings {
   apiKey: string
@@ -19,6 +20,7 @@ export interface Settings {
   voiceFx: boolean
   hotkey: string
   accent: string
+  orbStyle: OrbStyle
   theme: 'dark' | 'light' | 'system'
   autoStart: boolean
   startMinimized: boolean
@@ -72,6 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceFx: true,
   hotkey: 'Control+Alt+J',
   accent: '#38d6ff',
+  orbStyle: 'holo',
   theme: 'dark',
   autoStart: false,
   startMinimized: false,

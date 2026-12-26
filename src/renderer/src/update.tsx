@@ -47,7 +47,7 @@ function UpdateCard() {
         ✕
       </button>
       <div className="upd-orb">
-        <Orb state={st === 'downloading' ? 'thinking' : st === 'downloaded' ? 'speaking' : 'idle'} size={120} accent={s.accent} compact />
+        <Orb state={st === 'downloading' ? 'thinking' : st === 'downloaded' ? 'speaking' : 'idle'} size={120} accent={s.accent} variant={s.orbStyle} compact />
       </div>
       <div className="upd-body">
         <div className="upd-ver">v{u.current} → v{u.version ?? '…'}</div>

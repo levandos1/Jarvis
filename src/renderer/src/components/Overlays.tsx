@@ -87,7 +87,7 @@ export function SetupModal() {
     <motion.div className="modal-back" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <motion.div className="modal setup" initial={{ y: 30, scale: 0.96, opacity: 0 }} animate={{ y: 0, scale: 1, opacity: 1 }}>
         <div className="hero">
-          <Orb state={busy ? 'thinking' : 'idle'} size={190} accent={settings.accent} />
+          <Orb state={busy ? 'thinking' : 'idle'} size={190} accent={settings.accent} variant={settings.orbStyle} />
         </div>
         <h2 style={{ textAlign: 'center' }}>{t('setup.title')}</h2>
         <p style={{ textAlign: 'center', color: 'var(--muted)', margin: '4px 0 6px' }}>{t('setup.sub')}</p>

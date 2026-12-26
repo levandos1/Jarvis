@@ -233,6 +233,16 @@ export function SettingsPage() {
                       </label>
                     </div>
                   </Row>
+                  <Row label={t('settings.orbStyle')}>
+                    <Seg
+                      value={s.orbStyle ?? 'holo'}
+                      options={[
+                        ['holo', t('settings.orbStyle.holo')],
+                        ['radar', t('settings.orbStyle.radar')]
+                      ]}
+                      onChange={(v) => patch({ orbStyle: v })}
+                    />
+                  </Row>
                   <Row label={t('settings.theme')}>
                     <Seg value={s.theme} options={[['dark', 'Dark'], ['light', 'Light'], ['system', 'Auto']]} onChange={(v) => patch({ theme: v })} />
                   </Row>
