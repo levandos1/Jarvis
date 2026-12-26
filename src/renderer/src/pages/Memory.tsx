@@ -41,8 +41,12 @@ export function MemoryPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <AnimatePresence initial={false}>
               {memory.map((m) => (
-                <motion.div key={m.id} className={'mem' + (m.pinned ? ' pinned' : '')} initial={{ opacity: 0, x: -14 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}>
+                <motion.div key={m.id} className={'mem' + (m.pinned ? ' pinned' : '')} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }}>
+                  <span className="mem-flag">{m.pinned ? 'PIN' : 'MEM'}</span>
                   <p>{m.text}</p>
+                  <span className="mem-date">
+                    {new Date(m.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                  </span>
                   <button
                     className="icon-btn"
                     title="pin"
@@ -52,7 +56,7 @@ export function MemoryPage() {
                       await reload()
                     }}
                   >
-                    {m.pinned ? <PinOff size={16} /> : <Pin size={16} />}
+                    {m.pinned ? <PinOff size={15} /> : <Pin size={15} />}
                   </button>
                   <button
                     className="icon-btn"
@@ -61,7 +65,7 @@ export function MemoryPage() {
                       await reload()
                     }}
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </button>
                 </motion.div>
               ))}

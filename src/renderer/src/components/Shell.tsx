@@ -1,4 +1,3 @@
-import { motion } from 'framer-motion'
 import { Brain, Minus, MessageSquare, Settings as Cog, Square, X, Zap } from 'lucide-react'
 import { api, IPC } from '../api'
 import { Page, useApp, useT } from '../store'
@@ -8,48 +7,67 @@ export function TitleBar() {
   return (
     <div className="titlebar">
       <div className="brand">
-        <i />
-        JARVIS
+        <span className="brand-glyph" aria-hidden="true" />
+        <span className="brand-name">J A R V I S</span>
       </div>
       <div className="winbtns">
-        <button title={t('ui.minimize')} onClick={() => api.send(IPC.window, 'minimize')}>
-          <Minus size={16} />
+        <button title={t('ui.minimize')} aria-label={t('ui.minimize')} onClick={() => api.send(IPC.window, 'minimize')}>
+          <Minus size={14} strokeWidth={1.75} />
         </button>
-        <button onClick={() => api.send(IPC.window, 'maximize')}>
-          <Square size={12} />
+        <button aria-label="Maximize" onClick={() => api.send(IPC.window, 'maximize')}>
+          <Square size={11} strokeWidth={1.75} />
         </button>
-        <button className="close" title={t('ui.close')} onClick={() => api.send(IPC.window, 'close')}>
-          <X size={16} />
+        <button className="close" title={t('ui.close')} aria-label={t('ui.close')} onClick={() => api.send(IPC.window, 'close')}>
+          <X size={14} strokeWidth={1.75} />
         </button>
       </div>
     </div>
   )
 }
 
-const items: { id: Page; icon: typeof Brain; key: string }[] = [
-  { id: 'assistant', icon: MessageSquare, key: 'nav.assistant' },
-  { id: 'routines', icon: Zap, key: 'nav.routines' },
-  { id: 'memory', icon: Brain, key: 'nav.memory' }
-]
-
 export function Rail() {
   const page = useApp((s) => s.page)
   const setPage = useApp((s) => s.setPage)
+  const routines = useApp((s) => s.routines)
+  const memory = useApp((s) => s.memory)
+  const threads = useApp((s) => s.threads)
   const { t } = useT()
-  const Btn = ({ id, icon: Icon, label }: { id: Page; icon: typeof Brain; label: string }) => (
-    <button className={'navbtn' + (page === id ? ' active' : '')} onClick={() => setPage(id)}>
-      {page === id && <motion.span layoutId="nav-pill" className="pill" transition={{ type: 'spring', stiffness: 420, damping: 36 }} />}
-      <Icon size={21} strokeWidth={1.7} />
-      {label}
-    </button>
-  )
+
+  const items: { id: Page; icon: typeof Brain; label: string; count?: number }[] = [
+    { id: 'assistant', icon: MessageSquare, label: t('nav.assistant'), count: threads.threads.length || undefined },
+    { id: 'routines', icon: Zap, label: t('nav.routines'), count: routines.length || undefined },
+    { id: 'memory', icon: Brain, label: t('nav.memory'), count: memory.length || undefined }
+  ]
+
+  const Btn = ({ id, icon: Icon, label, count }: { id: Page; icon: typeof Brain; label: string; count?: number }) => {
+    const active = page === id
+    return (
+      <button className={'navbtn' + (active ? ' active' : '')} onClick={() => setPage(id)}>
+        <span className="nav-mark" aria-hidden="true">
+          {active ? '▸' : '·'}
+        </span>
+        <Icon size={15} strokeWidth={1.75} />
+        <span className="nav-label">{label}</span>
+        {count !== undefined && <span className="nav-count">{count}</span>}
+      </button>
+    )
+  }
+
   return (
-    <nav className="rail">
-      {items.map((it) => (
-        <Btn key={it.id} id={it.id} icon={it.icon} label={t(it.key)} />
-      ))}
+    <nav className="rail" aria-label="Primary">
+      <div className="rail-group">
+        <div className="rail-head">MODULES</div>
+        {items.map((it) => (
+          <Btn key={it.id} id={it.id} icon={it.icon} label={it.label} count={it.count} />
+        ))}
+      </div>
+
       <div className="spacer" />
-      <Btn id="settings" icon={Cog} label={t('nav.settings')} />
+
+      <div className="rail-group" style={{ marginBottom: 0 }}>
+        <div className="rail-head">SYSTEM</div>
+        <Btn id="settings" icon={Cog} label={t('nav.settings')} />
+      </div>
     </nav>
   )
 }

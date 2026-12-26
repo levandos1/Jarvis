@@ -138,6 +138,7 @@ export function RoutinesPage() {
                   <div className="steps">
                     {r.steps.map((s, i) => (
                       <div className="step" key={i}>
+                        <em className="step-idx">{String(i + 1).padStart(2, '0')}</em>
                         <b>{t('step.' + s.type)}</b>
                         <span>
                           {stepText(s)}

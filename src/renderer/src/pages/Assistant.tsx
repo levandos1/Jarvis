@@ -110,14 +110,24 @@ function Message({ item }: { item: ChatItem }) {
     case 'user':
       return (
         <div className="msg user enter">
-          {item.via === 'voice' && <div className="via">🎙 voice</div>}
-          {item.text}
+          <div className="msg-meta">
+            <span>USR</span>
+            {item.via === 'voice' && (
+              <span className="via">
+                <Mic size={11} /> VOICE
+              </span>
+            )}
+          </div>
+          <div className="msg-body">{item.text}</div>
         </div>
       )
     case 'assistant':
       if (!item.text.trim()) return null
       return (
         <div className="msg assistant enter">
+          <div className="msg-meta">
+            <span>JRV</span>
+          </div>
           <Collapsible done={item.done} long={item.text.length > 360 || item.text.split('\n').length > 7}>
             <Markdown text={item.text} />
           </Collapsible>
@@ -395,11 +405,17 @@ export function AssistantPage() {
     <div className="page">
       <div className={'assistant-page' + (narrow ? ' narrow' : '')} ref={pageRef}>
         <div className="glass stage">
-          <Orb state={status.state} size={narrow ? 104 : 340} accent={settings.accent} />
+          <div className="orb-frame">
+            <i className="c tl" />
+            <i className="c tr" />
+            <i className="c bl" />
+            <i className="c br" />
+            <Orb state={status.state} size={narrow ? 96 : 288} accent={settings.accent} />
+          </div>
           <div className="state">{t('state.' + status.state)}</div>
           <div className="live">
             <AnimatePresence mode="wait">
-              <motion.span key={live} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+              <motion.span key={live} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.16 }}>
                 {live || ''}
               </motion.span>
             </AnimatePresence>
@@ -459,6 +475,9 @@ export function AssistantPage() {
           </div>
           <div className="composer">
             <div className="field">
+              <span className="prompt-sigil" aria-hidden="true">
+                &gt;
+              </span>
               <input
                 value={text}
                 placeholder={t('home.placeholder')}
@@ -466,16 +485,16 @@ export function AssistantPage() {
                 onKeyDown={(e) => e.key === 'Enter' && submit()}
               />
               <button className={'icon-btn mic' + (status.state === 'listening' ? ' on' : '')} title={t('ui.listen')} onClick={() => api.invoke(IPC.toggleListen)}>
-                <Mic size={18} />
+                <Mic size={16} />
               </button>
             </div>
             {busy ? (
               <button className="icon-btn primary" title={t('chat.stop')} onClick={() => api.invoke(IPC.abort)}>
-                <Square size={15} fill="currentColor" />
+                <Square size={14} fill="currentColor" />
               </button>
             ) : (
               <button className="icon-btn primary" title={t('ui.send')} onClick={submit}>
-                <ArrowUp size={19} />
+                <ArrowUp size={17} />
               </button>
             )}
           </div>

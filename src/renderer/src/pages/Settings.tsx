@@ -17,7 +17,7 @@ const TABS: { id: Tab; icon: typeof Bot; label: string; desc: string }[] = [
   { id: 'about', icon: Info, label: 'st.about', desc: 'st.about.d' }
 ]
 
-const ACCENTS = ['#38d6ff', '#3df0a8', '#ffc857', '#ff7a59', '#ff5d9e', '#a58bff', '#6ea8ff', '#e8f2fc']
+const ACCENTS = ['#38d6ff', '#3df0a8', '#ffb84d', '#ff6b35', '#ff5a5f', '#5c8aff', '#a3ff4d', '#e4edf7']
 
 function Row({ label, hint, children, col, wide }: { label: string; hint?: string; children: ReactNode; col?: boolean; wide?: boolean }) {
   return (
@@ -214,8 +214,23 @@ export function SettingsPage() {
                   <Row label={t('settings.accent')}>
                     <div className="swatches">
                       {ACCENTS.map((c) => (
-                        <button key={c} className={'swatch' + (s.accent === c ? ' on' : '')} style={{ ['--c' as any]: c }} onClick={() => patch({ accent: c })} />
+                        <button
+                          key={c}
+                          className={'swatch' + (s.accent.toLowerCase() === c.toLowerCase() ? ' on' : '')}
+                          style={{ ['--c' as any]: c }}
+                          title={c.toUpperCase()}
+                          aria-label={`Accent ${c}`}
+                          onClick={() => patch({ accent: c })}
+                        />
                       ))}
+                      <label className="swatch-picker" title="Custom hex color">
+                        <input
+                          type="color"
+                          value={/^#[0-9a-fA-F]{6}$/.test(s.accent) ? s.accent : '#38d6ff'}
+                          onChange={(e) => patch({ accent: e.target.value })}
+                        />
+                        <span>{s.accent.toUpperCase()}</span>
+                      </label>
                     </div>
                   </Row>
                   <Row label={t('settings.theme')}>
