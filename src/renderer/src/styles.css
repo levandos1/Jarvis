@@ -1429,15 +1429,8 @@ textarea:focus-visible {
   cursor: pointer;
   transition: transform 0.2s var(--ease);
   position: relative;
-}
-.hud-orb::before {
-  content: '';
-  position: absolute;
-  inset: 14px;
-  border-radius: 50%;
-  background: rgba(9, 10, 12, 0.86);
-  border: 1px solid var(--accent-line);
-  z-index: -1;
+  background: transparent;
+  filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.45));
 }
 .hud-orb:hover {
   transform: scale(1.05);
