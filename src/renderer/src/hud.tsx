@@ -25,9 +25,12 @@ function Hud() {
   const live = status.state === 'listening' || status.state === 'wake' ? partial : ''
   const act = status.state === 'thinking' && status.activity ? '⚙ ' + status.activity : ''
   const text = settings.showSubtitles ? subtitle || live || act : ''
-  const right = settings.hudCorner.endsWith('r')
+  const showOrb = settings.hudMode !== 'active' || active || !!text
+  const right = settings.hudCorner === 'custom' ? settings.hudX >= 50 : settings.hudCorner.endsWith('r')
+  const bottom = settings.hudCorner === 'custom' ? settings.hudY >= 50 : settings.hudCorner.startsWith('b')
+  const orbSize = Math.min(260, Math.max(80, settings.hudSize || 150))
   return (
-    <div className="hud-root" style={{ alignItems: right ? 'flex-end' : 'flex-start', justifyContent: settings.hudCorner.startsWith('b') ? 'flex-end' : 'flex-start', flexDirection: settings.hudCorner.startsWith('b') ? 'column' : 'column-reverse' }}>
+    <div className="hud-root" style={{ alignItems: right ? 'flex-end' : 'flex-start', justifyContent: bottom ? 'flex-end' : 'flex-start', flexDirection: bottom ? 'column' : 'column-reverse' }}>
       <PermissionStack inline />
       <AnimatePresence>
         {text && (
@@ -44,17 +47,23 @@ function Hud() {
             </motion.div>
           )}
         </AnimatePresence>
-        <motion.div
-          className="hud-orb"
-          animate={{ scale: active ? 1 : 0.62, opacity: active ? 1 : 0.92 }}
-          transition={{ type: 'spring', stiffness: 220, damping: 22 }}
-          style={{ transformOrigin: right ? 'bottom right' : 'bottom left' }}
-          onMouseEnter={() => api.send(IPC.window, 'hud-interactive')}
-          onMouseLeave={() => api.send(IPC.window, 'hud-passthrough')}
-          onClick={() => api.send(IPC.window, 'showMain')}
-        >
-          <Orb state={status.state} size={150} accent={settings.accent} compact />
-        </motion.div>
+        <AnimatePresence>
+          {showOrb && (
+            <motion.div
+              className="hud-orb"
+              initial={{ scale: 0.4, opacity: 0 }}
+              animate={{ scale: active ? 1 : 0.62, opacity: active ? 1 : 0.92 }}
+              exit={{ scale: 0.4, opacity: 0 }}
+              transition={{ type: 'spring', stiffness: 220, damping: 22 }}
+              style={{ transformOrigin: `${bottom ? 'bottom' : 'top'} ${right ? 'right' : 'left'}` }}
+              onMouseEnter={() => api.send(IPC.window, 'hud-interactive')}
+              onMouseLeave={() => api.send(IPC.window, 'hud-passthrough')}
+              onClick={() => api.send(IPC.window, 'showMain')}
+            >
+              <Orb state={status.state} size={orbSize} accent={settings.accent} compact />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   )

@@ -227,7 +227,30 @@ export function SettingsPage() {
                 </Group>
                 <Group title={t('sg.startup')}>
                   <Row label={t('settings.hud')}>
-                    <Seg value={s.hudCorner} options={[['tl', '↖'], ['tr', '↗'], ['bl', '↙'], ['br', '↘']]} onChange={(v) => patch({ hudCorner: v })} />
+                    <Seg value={s.hudCorner} options={[['tl', '↖'], ['tr', '↗'], ['bl', '↙'], ['br', '↘'], ['custom', t('settings.hudCustom')]]} onChange={(v) => patch({ hudCorner: v })} />
+                  </Row>
+                  {s.hudCorner === 'custom' && (
+                    <>
+                      <Row label={t('settings.hudX')}>
+                        <Slider value={s.hudX} min={0} max={100} step={1} onChange={(v) => patch({ hudX: v })} />
+                      </Row>
+                      <Row label={t('settings.hudY')}>
+                        <Slider value={s.hudY} min={0} max={100} step={1} onChange={(v) => patch({ hudY: v })} />
+                      </Row>
+                    </>
+                  )}
+                  <Row label={t('settings.hudSize')}>
+                    <Slider value={s.hudSize} min={80} max={260} step={10} onChange={(v) => patch({ hudSize: v })} />
+                  </Row>
+                  <Row label={t('settings.hudMode')}>
+                    <Seg
+                      value={s.hudMode}
+                      options={[
+                        ['always', t('settings.hudMode.always')],
+                        ['active', t('settings.hudMode.active')]
+                      ]}
+                      onChange={(v) => patch({ hudMode: v })}
+                    />
                   </Row>
                   <Row label={t('settings.subtitles')}>
                     <Switch on={s.showSubtitles} onChange={(v) => patch({ showSubtitles: v })} />

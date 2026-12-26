@@ -113,11 +113,13 @@ let hudSig = ''
 function syncHud() {
   if (!hudWin || hudWin.isDestroyed()) return
   // permission cards must always be reachable: grow the HUD, make it clickable, and keep it visible
+  const hs = assistant.settings()
+  const hKey = `${hs.hudCorner}:${hs.hudSize}:${hs.hudX}:${hs.hudY}`
   if (pendingPerms.size > 0) {
-    const sig = 'perm' + pendingPerms.size + assistant.settings().hudCorner
+    const sig = 'perm' + pendingPerms.size + hKey
     if (sig !== hudSig) {
       hudSig = sig
-      hudWin.setBounds(hudBounds(assistant.settings().hudCorner, 200 * pendingPerms.size))
+      hudWin.setBounds(hudBounds(hs.hudCorner, 200 * pendingPerms.size))
       hudWin.setIgnoreMouseEvents(false)
       hudWin.setFocusable(true)
     }
@@ -126,10 +128,10 @@ function syncHud() {
     return
   }
   // normal mode: only touch the window when something changed (every style change risks losing TOPMOST)
-  const sig = 'idle' + assistant.settings().hudCorner
+  const sig = 'idle' + hKey
   if (sig !== hudSig) {
     hudSig = sig
-    hudWin.setBounds(hudBounds(assistant.settings().hudCorner))
+    hudWin.setBounds(hudBounds(hs.hudCorner))
     hudWin.setFocusable(false)
     hudWin.setIgnoreMouseEvents(true, { forward: true })
   }
@@ -153,9 +155,18 @@ const pendingPerms = new Set<string>()
 
 function hudBounds(corner: Settings['hudCorner'], extra = 0) {
   const wa = screen.getPrimaryDisplay().workArea
-  const w = 520 // orb glow (~300 px) + the letter-spaced state label must fit, or the label is clipped
-  const h = Math.min(wa.height - 40, 260 + extra)
+  const s = assistant.settings()
+  const size = Math.min(260, Math.max(80, s.hudSize || 150))
+  const w = Math.max(520, Math.round(size * 2.4) + 180) // orb glow + the letter-spaced state label must fit, or the label is clipped
+  const h = Math.min(wa.height - 40, Math.max(260, Math.round(size * 1.8)) + extra)
   const m = 14
+  if (corner === 'custom') {
+    const maxX = Math.max(0, wa.width - w)
+    const maxY = Math.max(0, wa.height - h)
+    const x = wa.x + Math.round((Math.min(100, Math.max(0, s.hudX ?? 100)) / 100) * maxX)
+    const y = wa.y + Math.round((Math.min(100, Math.max(0, s.hudY ?? 100)) / 100) * maxY)
+    return { x, y, width: w, height: h }
+  }
   const x = corner.endsWith('r') ? wa.x + wa.width - w - m : wa.x + m
   const y = corner.startsWith('b') ? wa.y + wa.height - h - m : wa.y + m
   return { x, y, width: w, height: h }
@@ -254,7 +265,7 @@ function applySettings(patch: Partial<Settings>) {
   if (patch.autoUpdate) updater.setMode(patch.autoUpdate)
   if (patch.hotkey !== undefined) registerHotkey()
   if (patch.autoStart !== undefined) applyAutoStart()
-  if (patch.hudCorner) {
+  if (patch.hudCorner || patch.hudSize !== undefined || patch.hudX !== undefined || patch.hudY !== undefined) {
     hudSig = ''
     syncHud()
   }

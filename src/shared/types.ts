@@ -24,7 +24,14 @@ export interface Settings {
   startMinimized: boolean
   permissionMode: 'ask' | 'safe-auto' | 'full-auto'
   showSubtitles: boolean
-  hudCorner: 'br' | 'bl' | 'tr' | 'tl'
+  hudCorner: 'br' | 'bl' | 'tr' | 'tl' | 'custom'
+  /** always = keep the floating orb visible, active = show only while listening / thinking / speaking */
+  hudMode: 'always' | 'active'
+  /** floating orb diameter in px (80..260) */
+  hudSize: number
+  /** custom HUD position across the screen work area (0..100%) when hudCorner === 'custom' */
+  hudX: number
+  hudY: number
   cwd: string
   followupSeconds: number
   autoNewThreadMinutes: number
@@ -71,6 +78,10 @@ export const DEFAULT_SETTINGS: Settings = {
   permissionMode: 'safe-auto',
   showSubtitles: true,
   hudCorner: 'br',
+  hudMode: 'always',
+  hudSize: 150,
+  hudX: 100,
+  hudY: 100,
   cwd: '',
   followupSeconds: 7,
   autoNewThreadMinutes: 45,
