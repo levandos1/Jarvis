@@ -141,25 +141,47 @@ export class Tts extends EventEmitter {
   }
 }
 
-/** Split text into speakable sentences so playback can start after the first one is ready. */
+const MAX_SENTENCE_CHUNK = 180
+
+function splitLongSentence(sentence: string): string[] {
+  if (sentence.length <= MAX_SENTENCE_CHUNK) return [sentence]
+  const clauses = sentence.match(/[^,;:—]+[,;:—]*\s*/g) || [sentence]
+  const out: string[] = []
+  let cur = ''
+  for (const c of clauses) {
+    if (cur && cur.length + c.length > MAX_SENTENCE_CHUNK && cur.length >= 40) {
+      out.push(cur.trim())
+      cur = c
+    } else {
+      cur += c
+    }
+  }
+  if (cur.trim()) {
+    if (out.length && cur.trim().length < 30) out[out.length - 1] += ' ' + cur.trim()
+    else out.push(cur.trim())
+  }
+  return out
+}
+
+/** Split text into speakable sentences (and long sentences at clause pauses) so playback streams without gaps. */
 export function splitSentences(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim()
   if (!clean) return []
   const parts = clean.match(/[^.!?…]+[.!?…]*\s*/g) || [clean]
-  const out: string[] = []
+  const merged: string[] = []
   let cur = ''
   for (const p of parts) {
     cur += p
     if (cur.length >= 24) {
-      out.push(cur.trim())
+      merged.push(cur.trim())
       cur = ''
     }
   }
   if (cur.trim()) {
-    if (out.length && cur.length < 24) out[out.length - 1] += ' ' + cur.trim()
-    else out.push(cur.trim())
+    if (merged.length && cur.length < 24) merged[merged.length - 1] += ' ' + cur.trim()
+    else merged.push(cur.trim())
   }
-  return out
+  return merged.flatMap(splitLongSentence)
 }
 
 /** Strip everything a speech engine should not read: markdown, URLs, emoji, code, newlines. */

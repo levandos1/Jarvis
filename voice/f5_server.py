@@ -204,7 +204,8 @@ class H(BaseHTTPRequestHandler):
             if not raw_text:
                 raise ValueError('empty text')
             gen_text = prepare_text(raw_text, lang)
-            if gen_text and gen_text[-1] not in '.!?…':
+            is_clause = bool(gen_text and gen_text[-1] in ',;:—')
+            if gen_text and gen_text[-1] not in '.!?…,;:—':
                 gen_text += '.'
             ckey = (raw_text, lang, round(speed, 2))
             data = CACHE.get(ckey)
@@ -220,7 +221,7 @@ class H(BaseHTTPRequestHandler):
                         fix_duration=fix_dur,
                         seed=42,
                     )
-                wav = polish_tail(wav, sr, end_pause_ms=300)
+                wav = polish_tail(wav, sr, end_pause_ms=160 if is_clause else 300)
                 buf = io.BytesIO()
                 sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')
                 data = buf.getvalue()

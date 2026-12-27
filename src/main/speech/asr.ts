@@ -163,26 +163,39 @@ function runJob(m: Job) {
       if (m.language !== 'en' && cfg.gigaDir) {
         const g = gigaText(x)
         gigaLatin = g
-        emit({ type: 'debug', giga: g, partial: m.partial })
-        if (mostlyRussian(g)) {
-          const r = stripWake(g, m.aliases, m.sensitivity, relaxed)
-          // two independent recognisers vouching for the name is stronger than one: if the streaming gate heard it
-          // clearly, accept it even when the big model wrote it badly ("Джарс"), and drop the mangled first word.
-          const gateHeard = !r.hit && m.gateHit ? findWake(m.partial, m.aliases, m.sensitivity, 3, wakeThreshold(m.sensitivity) - 0.14) : null
-          if (!r.hit && !gateHeard) {
-            // Russian speech without the wake word: just conversation in the room — ignore.
-            if (m.gateHit) emit({ type: 'wakeRejected', text: g })
-            return
+        emit({ type: 'debug', giga: g, partial: m.partial, gateHit: m.gateHit })
+        // GigaAM-v3 has Latin tokens and can output "Jarvis", "Ajаvis", "Эvis" or short/empty text on clipped onsets;
+        // always run wake verification when language is pinned to 'ru', or when g is mostly Russian, or when the streaming gate already hit.
+        if (m.language === 'ru' || mostlyRussian(g) || (m.gateHit && g.length > 0)) {
+          const r = g ? stripWake(g, m.aliases, m.sensitivity, relaxed) : { command: '', hit: null }
+          const looseThr = wakeThreshold(m.sensitivity) - 0.14
+          // Two independent recognisers vouching for the name is stronger than one: if the streaming gate hit,
+          // also check the flushed streaming partial AND a slightly looser threshold on short GigaAM outputs (1-2 words).
+          const gWords = g ? g.trim().split(/\s+/).filter(Boolean) : []
+          const gLoose = !r.hit && m.gateHit && gWords.length > 0 && gWords.length <= 2 ? stripWake(g, m.aliases, m.sensitivity, looseThr) : null
+          const gateHeard = !r.hit && !gLoose?.hit && m.gateHit ? findWake(m.partial, m.aliases, m.sensitivity, 3, looseThr) : null
+          if (!r.hit && !gLoose?.hit && !gateHeard) {
+            if (m.language === 'ru' || mostlyRussian(g)) {
+              // Speech without the wake word: report wakeRejected whenever the gate fired so UI & logs always know why.
+              if (m.gateHit) emit({ type: 'wakeRejected', text: g || m.partial || '(empty)' })
+              return
+            }
+          } else {
+            verified = true
+            raw = g || m.partial
+            if (r.hit) command = r.command
+            else if (gLoose?.hit) command = gLoose.command
+            else command = g ? g.split(/\s+/).slice(Math.min(gateHeard!.consumed, 2)).join(' ').replace(/^[,.:;!?\s-]+/, '') : ''
+            lang = 'ru'
           }
-          verified = true
-          raw = g
-          command = r.hit ? r.command : g.split(/\s+/).slice(Math.min(gateHeard!.consumed, 2)).join(' ').replace(/^[,.:;!?\s-]+/, '')
-          lang = 'ru'
         }
       }
       // Stage 2: not Russian → English (or unclear). Whisper only if the gate thinks it heard the wake word.
       if (!verified) {
-        if (m.language === 'ru') return
+        if (m.language === 'ru') {
+          if (m.gateHit) emit({ type: 'wakeRejected', text: gigaLatin || m.partial || '(empty)' })
+          return
+        }
         // run the (heavier) English recogniser only when something resembling the name was heard by either model
         const maybeName = m.gateHit || looseWakeGate(m.partial, m.aliases) || (m.language !== 'ru' && looseWakeGate(gigaLatin, m.aliases))
         if (!maybeName) return

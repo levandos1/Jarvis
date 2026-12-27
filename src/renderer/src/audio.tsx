@@ -32,23 +32,44 @@ async function startMic() {
   stopMic()
   const id = settings?.micDeviceId ?? 'default'
   currentMic = id
+  const baseConstraints = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true
+  }
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: id === 'default' ? undefined : { exact: id },
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: id === 'default' ? undefined : { exact: id },
+          ...baseConstraints
+        }
+      })
+    } catch (e: any) {
+      if (id !== 'default' && (e?.name === 'OverconstrainedError' || e?.name === 'NotFoundError')) {
+        api.send('mic:log', `saved deviceId ${id.slice(0, 12)}… failed (${e.name}), falling back to default`)
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints })
+      } else {
+        throw e
       }
-    })
+    }
+    const track = micStream.getAudioTracks()[0]
     micCtx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
+    if (micCtx.state === 'suspended') await micCtx.resume()
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }))
     await micCtx.audioWorklet.addModule(url)
     const src = micCtx.createMediaStreamSource(micStream)
     const node = new AudioWorkletNode(micCtx, 'capture')
+    let chunkCount = 0
+    let maxRms = 0
     node.port.onmessage = (e) => {
       const { pcm, rms } = e.data as { pcm: Float32Array; rms: number }
+      chunkCount++
+      if (rms > maxRms) maxRms = rms
+      if (chunkCount === 60) {
+        api.send('mic:log', `3s check: chunks=${chunkCount} maxRms=${maxRms.toFixed(5)} ctx=${micCtx?.state} track=${track?.readyState}/${track?.muted ? 'muted' : 'live'}`)
+      }
       api.send(IPC.audioChunk, pcm.buffer)
       api.send(IPC.micLevel, Math.min(1, rms * 7))
     }
@@ -57,8 +78,10 @@ async function startMic() {
     const mute = micCtx.createGain()
     mute.gain.value = 0
     node.connect(mute).connect(micCtx.destination)
-  } catch (e) {
+    api.send('mic:log', `opened "${track?.label || 'unknown'}" sr=${micCtx.sampleRate} ctx=${micCtx.state} muted=${track?.muted}`)
+  } catch (e: any) {
     console.error('mic failed', e)
+    api.send('mic:log', `startMic failed (${id.slice(0, 12)}…): ${e?.name || ''} ${e?.message || e}`)
     setTimeout(startMic, 4000)
   }
 }

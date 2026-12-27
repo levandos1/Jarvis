@@ -228,9 +228,9 @@ export class JarvisMcp {
       'say',
       {
         description:
-          'Speak ONE or TWO short sentences aloud (the only way to talk). Returns immediately; speech continues while you work. Optionally outline things on screen while speaking. Never read code/paths/long text.',
+          'Speak aloud (the only way to talk). Returns immediately; speech splits into sentences and streams smoothly in the background. Keep normal replies to 1–2 short sentences; when asked for a story, poem, detailed explanation, or reading text aloud, pass the FULL text in ONE single say call (never split a story into multiple say calls). Never read code, file paths, or URLs.',
         inputSchema: {
-          text: z.string().describe("what to say, <= 25 words, in the user's language"),
+          text: z.string().describe("what to say in the user's language (short for routine replies, or the complete text in one call for stories/explanations)"),
           highlight: z.array(targetSchema).optional(),
           wait: z.boolean().optional().describe('block until the line has been spoken (default false: keep working while speaking)')
         }

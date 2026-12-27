@@ -9,8 +9,9 @@ import { pathsFor } from '../models'
 export type SpeechEvent =
   | { type: 'ready' }
   | { type: 'error'; error: string; soft?: boolean }
-  | { type: 'speech'; on: boolean }
+  | { type: 'speech'; on: boolean; reason?: string; ms?: number; peak?: number }
   | { type: 'partial'; text: string }
+  | { type: 'debug'; giga: string; partial: string; gateHit?: boolean }
   | { type: 'wake'; text: string }
   | { type: 'wakeRejected'; text: string }
   | { type: 'busy'; on: boolean }
@@ -44,6 +45,7 @@ export class SpeechEngine extends EventEmitter {
   private inFlight: Job | null = null
   private produced = false
   private seq = 0
+  private loggedFirstChunk = false
   ready = false
 
   constructor(
@@ -81,7 +83,10 @@ export class SpeechEngine extends EventEmitter {
     const w = new Worker(join(__dirname, 'speechWorker.js'))
     this.worker = w
     w.on('message', (m: any) => {
-      if (m.type === 'ready') this.ready = true
+      if (m.type === 'ready') {
+        this.ready = true
+        console.log('[speech] worker ready')
+      }
       if (m.type === 'job') return this.enqueue(m)
       if (m.type === 'mode') this.mode = m.mode
       // load the recognisers only when a command is coming (wake word heard, or a follow-up window is open) —
@@ -90,7 +95,8 @@ export class SpeechEngine extends EventEmitter {
       this.emit('event', m)
     })
     w.on('error', (e) => this.emit('event', { type: 'error', error: String(e) }))
-    w.on('exit', () => {
+    w.on('exit', (code) => {
+      console.warn('[speech] worker exited, code =', code)
       this.worker = null
       this.ready = false
     })
@@ -225,9 +231,16 @@ export class SpeechEngine extends EventEmitter {
   }
 
   // ------------------------------------------------------------------ controls
-  feed(buf: ArrayBuffer) {
+  feed(buf: ArrayBuffer | ArrayBufferView) {
     if (!this.worker || !this.ready) return
-    const samples = new Float32Array(buf)
+    const ab = ArrayBuffer.isView(buf)
+      ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice().buffer
+      : buf.slice(0)
+    const samples = new Float32Array(ab)
+    if (!this.loggedFirstChunk) {
+      this.loggedFirstChunk = true
+      console.log(`[speech] first audio chunk: ctor=${buf?.constructor?.name} samples=${samples.length}`)
+    }
     this.worker.postMessage({ type: 'audio', samples }, [samples.buffer])
   }
 

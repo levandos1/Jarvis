@@ -6,7 +6,7 @@ import { speakable, splitSentences, detectLang } from '../src/main/tts.ts'
 const ALIASES = ['джарвис', 'jarvis', 'джарви', 'джави', 'жарви']
 
 test('wake word: accepts the common spellings', () => {
-  for (const t of ['джарвис открой ютуб', 'Жарвис, привет', 'эй джарвис', 'Jarvis, open chrome', 'джар вис включи свет', 'Дервис, открой калькулятор', 'Джави, что ты умеешь']) {
+  for (const t of ['джарвис открой ютуб', 'Жарвис, привет', 'эй джарвис', 'Jarvis, open chrome', 'джар вис включи свет', 'Дервис, открой калькулятор', 'Джави, что ты умеешь', 'Jarvis.', 'jarvis']) {
     assert.ok(findWake(t, ALIASES), `should wake on: ${t}`)
   }
 })
@@ -45,4 +45,13 @@ test('sentence splitting keeps short fragments together', () => {
   assert.ok(s.length >= 1 && s.every((x) => x.length >= 6))
   assert.equal(detectLang('Открой браузер'), 'ru')
   assert.equal(detectLang('Open the browser'), 'en')
+})
+
+test('sentence splitting breaks very long sentences at clause boundaries', () => {
+  const long =
+    'Старый смотритель маяка каждую ночь поднимался по узкой винтовой лестнице на самую вершину башни, проверял тяжёлую латунную лампу и отражатели, вслушивался в далёкий гул штормового моря, и зажигал ровный тёплый огонь, хотя большие корабли давно ходили другим путём.'
+  const parts = splitSentences(long)
+  assert.ok(parts.length >= 2)
+  assert.ok(parts.every((p) => p.length <= 185))
+  assert.equal(parts.join(' '), long)
 })

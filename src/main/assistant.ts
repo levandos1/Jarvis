@@ -28,6 +28,21 @@ export interface PlayRequest {
   volume: number
 }
 
+interface SpeechChunk {
+  text: string
+  lang: 'ru' | 'en'
+  voice: string
+  speed: number
+  fx: boolean
+  volume: number
+  ok: boolean
+  highlights: HighlightTarget[]
+  clearHighlights: boolean
+  epoch: number
+  wav?: Promise<Buffer>
+  done: () => void
+}
+
 /**
  * Central coordinator: wires speech engine → routines / agent → TTS, owns the assistant state machine,
  * and implements the Hub that the MCP tool server calls back into.
@@ -84,11 +99,16 @@ export class Assistant extends EventEmitter implements Hub {
   private watchdog: NodeJS.Timeout | null = null
   private ackCache = new Map<string, Buffer>()
   private lastAck = ''
-  private sayChain: Promise<void> = Promise.resolve()
+  private lastAckAt = 0
+  private speechQueue: SpeechChunk[] = []
+  private speechDraining = false
+  private speechPlaying = false
   private sayEpoch = 0
   private askQueue: Promise<string> = Promise.resolve('')
   private askQuestion = ''
   private ackPreparing = false
+  private voiceLoadingSubtitle = false
+  private voiceLoadingTimer: NodeJS.Timeout | null = null
 
   constructor() {
     super()
@@ -102,6 +122,7 @@ export class Assistant extends EventEmitter implements Hub {
     this.xtts.idleMinutes = this.settings().cloneIdleMinutes
     this.xtts.on('state', (st) => {
       this.emitStatus()
+      if (st === 'ready' || st === 'error') this.clearVoiceLoading()
       if (st === 'ready') void this.prepareAcks()
     })
     this.mcp = new JarvisMcp(this)
@@ -245,20 +266,26 @@ export class Assistant extends EventEmitter implements Hub {
       case 'speech':
         this.userSpeaking = e.on
         this.emit('speechActivity', e.on)
+        if (!e.on && e.ms) console.log(`[speech] utt end reason=${e.reason} ms=${e.ms} peak=${e.peak}`)
         if (e.on && (this.state === 'idle')) this.emit('hint', 'hearing')
         break
       case 'partial':
         this.emit('partial', e.text)
         break
+      case 'debug':
+        if (e.gateHit || e.giga) console.log(`[speech] asr giga=${JSON.stringify(e.giga)} partial=${JSON.stringify(e.partial)} gateHit=${!!e.gateHit}`)
+        break
       case 'wake':
+        console.log('[speech] wake:', JSON.stringify(e.text))
         void this.opencode.wake() // the agent may be unloaded while idle: start it while the user is still talking
         this.onWake()
         break
       case 'wakeRejected':
-        console.log('[speech] wake rejected:', e.text)
+        console.log('[speech] wake rejected:', JSON.stringify(e.text))
         this.backToRest()
         break
       case 'noResult':
+        if (this.state !== 'idle') console.log(`[speech] noResult (state=${this.state}, cmd=${this.commandListening})`)
         this.backToRest()
         break
       case 'busy':
@@ -275,11 +302,13 @@ export class Assistant extends EventEmitter implements Hub {
         this.commandListening = e.mode === 'command'
         if (e.mode === 'wake' && this.askResolve && e.timedOut) this.resolveAsk('')
         if (e.mode === 'wake' && this.state === 'listening') {
+          console.log(`[speech] mode->wake (timedOut=${!!e.timedOut}) -> idle`)
           this.setState('idle')
           if (e.timedOut) this.emit('earcon', 'sleep')
         }
         break
       case 'transcript':
+        console.log(`[speech] transcript text=${JSON.stringify(e.text)} raw=${JSON.stringify(e.raw)} viaWake=${e.viaWake} lang=${e.lang} (${e.ms}ms)`)
         await this.onTranscript(e.text, e.lang, e.viaWake)
         break
     }
@@ -289,6 +318,53 @@ export class Assistant extends EventEmitter implements Hub {
   private static readonly ACK = {
     ru: ['Да, сэр?', 'Слушаю, сэр.', 'К вашим услугам.', 'Я весь внимание, сэр.', 'Чем могу помочь?'],
     en: ['Yes, sir?', 'At your service.', "I'm listening, sir.", 'How may I help?', 'Yes?']
+  }
+  private static readonly TIME_ACK = {
+    morning: {
+      ru: [
+        'Доброе утро, сэр.',
+        'Доброе утро, сэр. Слушаю вас.',
+        'Доброе утро. Чем могу помочь?',
+        'С добрым утром, сэр. К вашим услугам.'
+      ],
+      en: ['Good morning, sir.', 'Good morning, sir. Listening.', 'Good morning. How may I help?']
+    },
+    day: {
+      ru: [
+        'Добрый день, сэр.',
+        'Добрый день, сэр. Слушаю вас.',
+        'Добрый день. Чем могу помочь?',
+        'Добрый день, сэр. К вашим услугам.'
+      ],
+      en: ['Good afternoon, sir.', 'Good afternoon, sir. Listening.', 'Good afternoon. How may I help?']
+    },
+    evening: {
+      ru: [
+        'Добрый вечер, сэр.',
+        'Добрый вечер, сэр. Слушаю вас.',
+        'Добрый вечер. Чем могу помочь?',
+        'Добрый вечер, сэр. К вашим услугам.'
+      ],
+      en: ['Good evening, sir.', 'Good evening, sir. Listening.', 'Good evening. How may I help?']
+    }
+  } as const
+  private static dayPeriod(hour = new Date().getHours()): 'morning' | 'day' | 'evening' {
+    if (hour >= 5 && hour < 12) return 'morning'
+    if (hour >= 12 && hour < 18) return 'day'
+    return 'evening'
+  }
+  private static allAcks(): string[] {
+    return [
+      ...Assistant.ACK.ru,
+      ...Assistant.ACK.en,
+      ...Assistant.TIME_ACK.morning.ru,
+      ...Assistant.TIME_ACK.morning.en,
+      ...Assistant.TIME_ACK.day.ru,
+      ...Assistant.TIME_ACK.day.en,
+      ...Assistant.TIME_ACK.evening.ru,
+      ...Assistant.TIME_ACK.evening.en,
+      ...Assistant.REAL_ACK
+    ]
   }
   /** Real lines from the Jarvis recordings (matched by transcript) — instant and authentic when the cloned voice is on. */
   private static readonly REAL_ACK = ['да сэр', 'к вашим услугам сэр', 'всегда к вашим услугам сэр', 'как пожелаете']
@@ -306,26 +382,54 @@ export class Assistant extends EventEmitter implements Hub {
     }
   }
 
-  private isAckEcho(text: string): boolean {
-    const t = normalize(text)
-    if (!t || t.length > 40) return false
-    const all = [...Assistant.ACK.ru, ...Assistant.ACK.en, ...Assistant.REAL_ACK]
-    return all.some((a) => phraseScore(t, a) >= 0.78)
+  private showVoiceLoading(lang: 'ru' | 'en') {
+    this.voiceLoadingSubtitle = true
+    if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
+    this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+    // Safety net: clear even if no state transition fires
+    this.voiceLoadingTimer = setTimeout(() => this.clearVoiceLoading(), 12000)
   }
 
-  /** Pre-synthesise the acknowledgement lines with the active voice so "Yes, sir?" plays with no delay. */
+  private clearVoiceLoading() {
+    if (this.voiceLoadingTimer) {
+      clearTimeout(this.voiceLoadingTimer)
+      this.voiceLoadingTimer = null
+    }
+    if (!this.voiceLoadingSubtitle) return
+    this.voiceLoadingSubtitle = false
+    if (this.speakingDepth === 0) this.emit('subtitle', '')
+  }
+
+  private isAckEcho(text: string): boolean {
+    const t = normalize(text)
+    if (!t || t.length > 60) return false
+    if (Assistant.allAcks().some((a) => phraseScore(t, a) >= 0.78)) return true
+    // Also catch partial headset/speaker echoes of the ACK we just spoke (e.g. "добрый день" or "к вашим услугам")
+    if (this.lastAck && Date.now() - this.lastAckAt < 6000) {
+      const ackWords = new Set(normalize(this.lastAck).split(' ').filter(Boolean))
+      const words = t.split(' ').filter(Boolean)
+      if (words.length > 0 && words.length <= ackWords.size) {
+        const hits = words.filter((w) => ackWords.has(w) || [...ackWords].some((a) => a.length > 3 && w.length > 3 && phraseScore(w, a) >= 0.8)).length
+        if (hits / words.length >= 0.75) return true
+      }
+    }
+    return false
+  }
+
+  /** Pre-synthesise the acknowledgement lines (current time-of-day greetings first) so wake replies have no delay. */
   async prepareAcks() {
     if (this.ackPreparing) return
     this.ackPreparing = true
     try {
       const s = this.settings()
+      const period = Assistant.dayPeriod()
       const langs: ('en' | 'ru')[] = s.sttLanguage === 'ru' ? ['ru'] : s.sttLanguage === 'en' ? ['en'] : ['en', 'ru']
       for (const lang of langs) {
         const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
         if (!this.tts.available(voice)) continue
         if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') continue
         if (lang === 'ru' && voice.startsWith('xtts:') && this.realAckClips().length) continue // real clips are used instead
-        for (const line of Assistant.ACK[lang]) {
+        for (const line of [...Assistant.TIME_ACK[period][lang], ...Assistant.ACK[lang]]) {
           const key = `${voice}|${line}`
           if (this.ackCache.has(key)) continue
           try {
@@ -339,7 +443,7 @@ export class Assistant extends EventEmitter implements Hub {
     }
   }
 
-  /** Say "Yes, sir?" (or similar) the moment the wake word is confirmed, so the user knows Jarvis heard them. */
+  /** Say "Yes, sir?" (or a time-of-day greeting) the moment the wake word is confirmed, so the user knows Jarvis heard them. */
   async ack(langHint = '') {
     const s = this.settings()
     if (s.wakeAck === 'off' || !s.voiceEnabled || this.speakingDepth > 0) return
@@ -356,23 +460,30 @@ export class Assistant extends EventEmitter implements Hub {
         wav = readFileSync(pick.path)
         label = pick.text
       } else if (this.tts.available(voice)) {
-        const lines = Assistant.ACK[lang].filter((l) => l !== this.lastAck)
-        const line = lines[Math.floor(Math.random() * lines.length)]
+        const period = Assistant.dayPeriod()
+        const longPause = !this.lastAckAt || Date.now() - this.lastAckAt > 20 * 60_000
+        const useGreeting = longPause || Math.random() < 0.35
+        const source = useGreeting ? Assistant.TIME_ACK[period][lang] : Assistant.ACK[lang]
+        const lines = source.filter((l) => l !== this.lastAck)
+        const line = lines[Math.floor(Math.random() * lines.length)] ?? source[0]
         wav = this.ackCache.get(`${voice}|${line}`)
         if (!wav) {
           if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
-            this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+            this.showVoiceLoading(lang)
             return
           }
-          // not pre-built yet for Piper: synthesise on the fly
+          // not pre-built yet (e.g. time of day rolled over): synthesise on the fly and warm the rest
           if (this.tts.available(voice)) wav = await Promise.race([this.tts.synth(line, voice, s.voiceSpeed, lang), new Promise<undefined>((r) => setTimeout(r, 2500))])
+          if (useGreeting) void this.prepareAcks()
         }
         label = line
       }
       if (!wav) return
       this.lastAck = label
+      this.lastAckAt = Date.now()
       this.speakingDepth++
       this.speech.speaking(true)
+      this.voiceLoadingSubtitle = false
       this.emit('subtitle', label)
       await Promise.race([this.play({ id: uid(), wav, fx: s.voiceFx, volume: s.voiceVolume }), new Promise((r) => setTimeout(r, wavMillis(wav!) + 4000))])
     } catch (e) {
@@ -383,6 +494,10 @@ export class Assistant extends EventEmitter implements Hub {
         if (this.speakingDepth === 0) {
           this.speech.speaking(false)
           this.emit('subtitle', '')
+          // Refresh the command listening window AFTER the greeting finishes so the greeting doesn't eat the user's time
+          if (this.commandListening && this.state === 'listening') {
+            this.speech.listenFor(s.followupSeconds)
+          }
         }
       }
     }
@@ -405,6 +520,7 @@ export class Assistant extends EventEmitter implements Hub {
     text = text.trim()
     if (this.isAckEcho(text)) {
       // Jarvis heard his own "Yes, sir" through the speakers — not a command
+      this.commandListening = true
       this.speech.listenFor(this.settings().followupSeconds)
       this.setState('listening')
       return
@@ -412,6 +528,7 @@ export class Assistant extends EventEmitter implements Hub {
     if (this.askResolve) {
       if (this.isQuestionEcho(text)) {
         // engine.ts exits command mode on every transcript — re-open it so Jarvis keeps waiting for the real answer!
+        this.commandListening = true
         this.speech.listenFor(this.settings().followupSeconds + 15)
         this.setState('listening')
         return
@@ -423,6 +540,7 @@ export class Assistant extends EventEmitter implements Hub {
     this.commandListening = false
     if (!text || text.length < 2) {
       // only the wake word was said — keep listening for the actual command, and confirm out loud that we heard it
+      this.commandListening = true
       this.speech.listenFor(this.settings().followupSeconds)
       this.setState('listening')
       if (viaWake) void this.ack(lang)
@@ -448,7 +566,7 @@ export class Assistant extends EventEmitter implements Hub {
     if (curS.voiceEnabled && targetVoice.startsWith('xtts:') && this.xtts.state !== 'ready') {
       const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
       this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
-      this.emit('subtitle', this.lastLang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+      this.showVoiceLoading(this.lastLang)
     }
 
     const quick = text.toLowerCase().replace(/[^\p{L}\s]/gu, '').trim()
@@ -620,7 +738,7 @@ export class Assistant extends EventEmitter implements Hub {
         .replace(/```[\s\S]*?```/g, ' ')
         .replace(/[*_`#>\[\]()]/g, '')
         .trim()
-      if (gist && gist.length <= 600) await this.say(gist)
+      if (gist && gist.length <= 4000) await this.say(gist)
       else {
         const first = splitSentences(gist)[0] ?? ''
         if (first) await this.say(first)
@@ -631,79 +749,128 @@ export class Assistant extends EventEmitter implements Hub {
 
   // ---------------------------------------------------------------- speaking
   /**
-   * Speech is queued: callers (the agent's jarvis_say tool) get control back immediately and keep working while Jarvis
-   * talks; lines never overlap. stopSpeaking() drops everything still queued.
+   * Continuous sentence-level speech pipeline: callers (jarvis_say) return immediately while sentences stream and
+   * prefetch across both long single-call texts and back-to-back jarvis_say calls with zero gaps or thinking flicker.
    */
   say(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean } = {}): Promise<void> {
     if (!opts.silent) this.sayCalledThisTurn = true
-    const epoch = this.sayEpoch
-    const run = async () => {
-      if (epoch !== this.sayEpoch) return
-      await this.sayNow(text, highlights, opts)
-    }
-    const p = this.sayChain.then(run, run)
-    this.sayChain = p.catch(() => {})
-    return p
-  }
-
-  private async sayNow(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean } = {}) {
-    if (!opts.silent) this.sayCalledThisTurn = true
-    const s = this.settings()
     const clean = speakable(text)
-    if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return
-    this.lastSpeechAt = Date.now()
-    this.emit('chat', { id: uid(), kind: 'say', text: clean, at: Date.now() } satisfies ChatItem)
-    this.emit('subtitle', clean)
-    if (highlights.length) void this.overlay.show(highlights)
+    if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return Promise.resolve()
+    const sentences = splitSentences(clean)
+    if (!sentences.length) return Promise.resolve()
 
+    const s = this.settings()
     const lang = detectLang(clean)
     let voice = lang === 'ru' ? s.voiceRu : s.voiceEn
-    if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high' // chosen voice not installed
+    if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
     const ok = s.voiceEnabled && this.tts.available(voice)
-    this.speakAbort = { aborted: false }
-    const token = this.speakAbort
+    const fx = s.voiceFx
+    const epoch = this.sayEpoch
+
+    this.lastSpeechAt = Date.now()
+    this.emit('chat', { id: uid(), kind: 'say', text: clean, at: Date.now() } satisfies ChatItem)
+
+    return new Promise<void>((resolve) => {
+      for (let i = 0; i < sentences.length; i++) {
+        this.speechQueue.push({
+          text: sentences[i],
+          lang,
+          voice,
+          speed: s.voiceSpeed,
+          fx,
+          volume: s.voiceVolume,
+          ok,
+          highlights: i === 0 ? highlights : [],
+          clearHighlights: i === sentences.length - 1 && highlights.length > 0,
+          epoch,
+          done: i === sentences.length - 1 ? resolve : () => {}
+        })
+      }
+      if (!this.speechDraining) void this.drainSpeechQueue()
+      else if (this.speechPlaying) this.prefetchNext()
+    })
+  }
+
+  private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
+    // Never fall back to Piper (Denis) while Jarvis's main voice is loading
+    if (chunk.voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+      this.showVoiceLoading(chunk.lang)
+      try {
+        await this.xtts.ensure()
+        this.clearVoiceLoading()
+      } catch (e) {
+        this.clearVoiceLoading()
+        console.warn('[tts] cloned voice failed to start:', (e as Error).message)
+        throw e
+      }
+    }
+    return this.tts.synth(chunk.text, chunk.voice, chunk.speed, chunk.lang)
+  }
+
+  private prefetchNext() {
+    const next = this.speechQueue[0]
+    if (!next || !next.ok || next.wav || next.epoch !== this.sayEpoch) return
+    next.wav = this.synthChunk(next)
+    next.wav.catch(() => {}) // prevent unhandled rejection if aborted before await
+  }
+
+  private async drainSpeechQueue() {
+    this.speechDraining = true
     this.speakingDepth++
     this.speech.speaking(true)
     this.setState('speaking')
     try {
-      if (!ok) {
-        await new Promise((r) => setTimeout(r, Math.min(6000, 700 + clean.length * 55)))
-      } else {
-        const sentences = splitSentences(clean)
-        // a cloned voice that is still loading or failing must not leave Jarvis mute: fall back to Piper
-        const synth = async (t: string) => {
-          // Never fall back to Piper (Denis) while Jarvis's main voice is loading
-          if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
-            this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
-            try {
-              await this.xtts.ensure()
-            } catch (e) {
-              console.warn('[tts] cloned voice failed to start:', (e as Error).message)
-              throw e
-            }
-          }
-          return this.tts.synth(t, voice, s.voiceSpeed, lang)
+      while (this.speechQueue.length > 0) {
+        const cur = this.speechQueue.shift()!
+        if (cur.epoch !== this.sayEpoch) {
+          cur.done()
+          continue
         }
-        let next = synth(sentences[0])
-        for (let i = 0; i < sentences.length; i++) {
-          const wav = await next
-          if (token.aborted) break
-          if (i + 1 < sentences.length) next = synth(sentences[i + 1])
-          await Promise.race([
-            this.play({ id: uid(), wav, fx: s.voiceFx && lang === 'en' ? true : s.voiceFx, volume: s.voiceVolume }),
-            new Promise((r) => setTimeout(r, wavMillis(wav) + 8000)) // audio host never reported back
-          ])
-          if (token.aborted) break
+        try {
+          if (cur.highlights.length) void this.overlay.show(cur.highlights)
+          if (!cur.ok) {
+            this.voiceLoadingSubtitle = false
+            this.emit('subtitle', cur.text)
+            const ms = Math.min(6000, 700 + cur.text.length * 55)
+            await new Promise<void>((r) => {
+              const id = 'mute-' + uid()
+              const t = setTimeout(() => {
+                this.playResolvers.delete(id)
+                r()
+              }, ms)
+              this.playResolvers.set(id, () => {
+                clearTimeout(t)
+                r()
+              })
+            })
+          } else {
+            const wav = await (cur.wav ?? this.synthChunk(cur))
+            if (cur.epoch !== this.sayEpoch) continue
+            this.speechPlaying = true
+            this.prefetchNext()
+            this.voiceLoadingSubtitle = false
+            this.emit('subtitle', cur.text)
+            await Promise.race([
+              this.play({ id: uid(), wav, fx: cur.fx, volume: cur.volume }),
+              new Promise((r) => setTimeout(r, wavMillis(wav) + 8000)) // audio host never reported back
+            ])
+            this.speechPlaying = false
+          }
+          if (cur.clearHighlights) setTimeout(() => this.overlay.clear(), 500)
+        } catch (e) {
+          this.speechPlaying = false
+          console.error('[tts] failed', e)
+        } finally {
+          cur.done()
         }
       }
-    } catch (e) {
-      console.error('[tts] failed', e)
     } finally {
+      this.speechPlaying = false
+      this.speechDraining = false
       this.speakingDepth = Math.max(0, this.speakingDepth - 1)
       this.lastSpeechAt = Date.now()
       if (this.speakingDepth === 0) {
         this.speech.speaking(false)
-        if (highlights.length) setTimeout(() => this.overlay.clear(), 500)
         this.emit('subtitle', '')
         if (this.state === 'speaking') this.setState(this.opencode.isBusy ? 'thinking' : 'idle')
       }
@@ -735,6 +902,7 @@ export class Assistant extends EventEmitter implements Hub {
   stopSpeaking() {
     this.sayEpoch++ // also cancels lines that are still queued
     this.speakAbort.aborted = true
+    for (const c of this.speechQueue.splice(0)) c.done()
     this.emit('stopPlayback')
     for (const [, r] of this.playResolvers) r()
     this.playResolvers.clear()
@@ -1140,12 +1308,14 @@ export class Assistant extends EventEmitter implements Hub {
   // ---------------------------------------------------------------- manual controls
   toggleListen() {
     if (this.state === 'listening') {
+      this.commandListening = false
       this.speech.cancelListen()
       this.setState('idle')
       return
     }
     if (this.speakingDepth > 0) this.stopSpeaking()
     this.emit('wake')
+    this.commandListening = true
     this.speech.listenFor(this.settings().followupSeconds)
     this.setState('listening')
     void this.ack()

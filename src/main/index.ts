@@ -401,6 +401,7 @@ function wireIpc() {
   })
 
   // audio host → speech engine
+  ipcMain.on('mic:log', (_e, msg: string) => console.log('[mic]', msg))
   ipcMain.on(IPC.audioChunk, (_e, buf: ArrayBuffer) => assistant.speech.feed(buf))
   ipcMain.on(IPC.micLevel, (_e, level: number) => toUi(IPC.micLevel, level))
   ipcMain.on(IPC.ttsLevel, (_e, level: number) => toUi(IPC.ttsLevel, level))

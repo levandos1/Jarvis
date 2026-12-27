@@ -155,11 +155,30 @@ function feedWake(chunk: Float32Array) {
   }
 }
 
+const TAIL_PAD = new Float32Array(Math.floor(SR * 0.35))
+
 function endUtterance(segment?: Float32Array, reason = 'vad') {
   inSpeech = false
+  // Flush the streaming zipformer's lookahead buffer so `partial` contains the full wake word (not e.g. "джар").
+  if (stream && wakeRec) {
+    try {
+      stream.acceptWaveform({ sampleRate: SR, samples: TAIL_PAD })
+      if (typeof stream.inputFinished === 'function') stream.inputFinished()
+      while (wakeRec.isReady(stream)) wakeRec.decode(stream)
+      const flushed: string = wakeRec.getResult(stream).text || ''
+      if (flushed) {
+        lastPartial = flushed
+        if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(flushed, aliases)) {
+          wakeHit = true
+          send({ type: 'wake', text: flushed })
+        }
+      }
+    } catch {}
+  }
   const gateHit = wakeHit
   const partial = lastPartial
-  const raw = segment && segment.length > SR * 0.3 ? segment : concat(utt, uttLen)
+  // Always prefer `utt` when available: it preserves the 500 ms PREROLL before Silero VAD tripped so CTC ASR never loses the first consonant ("Дж" -> "арвис").
+  const raw = uttLen > SR * 0.2 ? concat(utt, uttLen) : (segment && segment.length > SR * 0.2 ? segment : concat(utt, uttLen))
   const uttLenAtEnd = raw.length
   const samples = new Float32Array(raw) // own copy so its buffer can be transferred
   stream = null
@@ -170,7 +189,7 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
   const commandMode = mode === 'command'
   if (isSpeaking && !commandMode) return
   if (!commandMode && (!wakeEnabled || samples.length > SR * 12)) return
-  if (Date.now() < ignoreUntil) return
+  if (!commandMode && Date.now() < ignoreUntil) return
   send({ type: 'job', samples, commandMode, gateHit, partial }, [samples.buffer])
 }
 
@@ -215,7 +234,7 @@ function onAudio(samples: Float32Array) {
       const e = rms(copy)
       peak = Math.max(peak * 0.997, e)
       speechChunks++
-      const quiet = peak > 0.02 && e < Math.max(0.006, peak * 0.2)
+      const quiet = !detected || (peak > 0.008 && e < Math.max(0.003, peak * 0.2))
       quietRun = quiet ? quietRun + 1 : 0
       // Adaptive patience: a short command ends quickly (low latency), while someone dictating a long request is given room
       // to breathe between clauses. The wake word / short phrases end sooner than free speech.
