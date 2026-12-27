@@ -27,7 +27,7 @@ interface Job {
 }
 
 /** The big recognisers exit after this long without work, returning ~550 MB to the OS. */
-const CHILD_IDLE_MS = Number(process.env.JARVIS_ASR_IDLE_MS) || 60_000
+const CHILD_IDLE_MS = Number(process.env.JARVIS_ASR_IDLE_MS) || 600_000
 
 /**
  * Two parts:

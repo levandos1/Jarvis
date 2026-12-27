@@ -255,6 +255,9 @@ export class Assistant extends EventEmitter implements Hub {
         this.onWake()
         break
       case 'wakeRejected':
+        console.log('[speech] wake rejected:', e.text)
+        this.backToRest()
+        break
       case 'noResult':
         this.backToRest()
         break
@@ -316,7 +319,8 @@ export class Assistant extends EventEmitter implements Hub {
     this.ackPreparing = true
     try {
       const s = this.settings()
-      for (const lang of ['en', 'ru'] as const) {
+      const langs: ('en' | 'ru')[] = s.sttLanguage === 'ru' ? ['ru'] : s.sttLanguage === 'en' ? ['en'] : ['en', 'ru']
+      for (const lang of langs) {
         const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
         if (!this.tts.available(voice)) continue
         if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') continue
@@ -356,9 +360,12 @@ export class Assistant extends EventEmitter implements Hub {
         const line = lines[Math.floor(Math.random() * lines.length)]
         wav = this.ackCache.get(`${voice}|${line}`)
         if (!wav) {
-          // not pre-built yet (cloned voice still loading): use the fast Piper voice rather than make the user wait
-          const fb = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
-          if (this.tts.available(fb)) wav = await Promise.race([this.tts.synth(line, fb, s.voiceSpeed, lang), new Promise<undefined>((r) => setTimeout(r, 2500))])
+          if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+            this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+            return
+          }
+          // not pre-built yet for Piper: synthesise on the fly
+          if (this.tts.available(voice)) wav = await Promise.race([this.tts.synth(line, voice, s.voiceSpeed, lang), new Promise<undefined>((r) => setTimeout(r, 2500))])
         }
         label = line
       }
@@ -403,7 +410,12 @@ export class Assistant extends EventEmitter implements Hub {
       return
     }
     if (this.askResolve) {
-      if (this.isQuestionEcho(text)) return
+      if (this.isQuestionEcho(text)) {
+        // engine.ts exits command mode on every transcript — re-open it so Jarvis keeps waiting for the real answer!
+        this.speech.listenFor(this.settings().followupSeconds + 15)
+        this.setState('listening')
+        return
+      }
       this.resolveAsk(text)
       this.setState('thinking')
       return
@@ -430,6 +442,14 @@ export class Assistant extends EventEmitter implements Hub {
       await this.opencode.abort()
     }
     this.emit('chat', { id: uid(), kind: 'user', text, at: Date.now(), via } satisfies ChatItem)
+
+    const curS = this.settings()
+    const targetVoice = this.lastLang === 'ru' ? curS.voiceRu : curS.voiceEn
+    if (curS.voiceEnabled && targetVoice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+      const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
+      this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
+      this.emit('subtitle', this.lastLang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+    }
 
     const quick = text.toLowerCase().replace(/[^\p{L}\s]/gu, '').trim()
     if (/^(стоп|отмена|отмени|хватит|замолчи|stop|cancel|abort|enough|never ?mind)$/.test(quick)) {
@@ -594,14 +614,17 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   private async onTurnEnd() {
-    // Weaker models sometimes forget to talk — speak a short gist so voice requests never end in silence.
+    // Weaker models sometimes forget to call jarvis_say — speak the response so voice requests aren't truncated.
     if (this.lastWasVoice && !this.sayCalledThisTurn && this.lastAssistantText.trim()) {
       const gist = this.lastAssistantText
         .replace(/```[\s\S]*?```/g, ' ')
         .replace(/[*_`#>\[\]()]/g, '')
         .trim()
-      const first = splitSentences(gist)[0] ?? ''
-      if (first && first.length <= 220) await this.say(first)
+      if (gist && gist.length <= 600) await this.say(gist)
+      else {
+        const first = splitSentences(gist)[0] ?? ''
+        if (first) await this.say(first)
+      }
     }
     if (this.speakingDepth === 0) this.setState('idle')
   }
@@ -649,20 +672,17 @@ export class Assistant extends EventEmitter implements Hub {
         const sentences = splitSentences(clean)
         // a cloned voice that is still loading or failing must not leave Jarvis mute: fall back to Piper
         const synth = async (t: string) => {
-          // cloned voice not loaded (it unloads when idle / is still starting): kick it off and answer with Piper now
+          // Never fall back to Piper (Denis) while Jarvis's main voice is loading
           if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
-            void this.xtts.ensure().catch(() => {})
-            const fb0 = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
-            if (this.tts.available(fb0)) return this.tts.synth(t, fb0, s.voiceSpeed, lang)
+            this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
+            try {
+              await this.xtts.ensure()
+            } catch (e) {
+              console.warn('[tts] cloned voice failed to start:', (e as Error).message)
+              throw e
+            }
           }
-          try {
-            return await this.tts.synth(t, voice, s.voiceSpeed, lang)
-          } catch (e) {
-            if (!voice.startsWith('xtts:')) throw e
-            console.warn('[tts] cloned voice failed, falling back to Piper:', (e as Error).message)
-            const fb = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
-            return this.tts.synth(t, fb, s.voiceSpeed, lang)
-          }
+          return this.tts.synth(t, voice, s.voiceSpeed, lang)
         }
         let next = synth(sentences[0])
         for (let i = 0; i < sentences.length; i++) {
@@ -671,7 +691,7 @@ export class Assistant extends EventEmitter implements Hub {
           if (i + 1 < sentences.length) next = synth(sentences[i + 1])
           await Promise.race([
             this.play({ id: uid(), wav, fx: s.voiceFx && lang === 'en' ? true : s.voiceFx, volume: s.voiceVolume }),
-            new Promise((r) => setTimeout(r, wavMillis(wav) + 5000)) // audio host never reported back
+            new Promise((r) => setTimeout(r, wavMillis(wav) + 8000)) // audio host never reported back
           ])
           if (token.aborted) break
         }

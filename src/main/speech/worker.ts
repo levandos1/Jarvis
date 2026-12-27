@@ -42,6 +42,7 @@ let utt: Float32Array[] = []
 let uttLen = 0
 let stream: any = null
 let wakeHit = false
+let isSpeaking = false
 let lastPartial = ''
 let ignoreUntil = 0
 // energy endpointing: VAD alone never ends an utterance while a movie / music is playing
@@ -147,7 +148,7 @@ function feedWake(chunk: Float32Array) {
   if (text && text !== lastPartial) {
     lastPartial = text
     send({ type: 'partial', text })
-    if (!wakeHit && wakeEnabled && looseWakeGate(text, aliases)) {
+    if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(text, aliases)) {
       wakeHit = true
       send({ type: 'wake', text })
     }
@@ -167,6 +168,7 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
   send({ type: 'speech', on: false, reason, ms: Math.round((uttLenAtEnd / SR) * 1000), peak: Number(peak.toFixed(3)) })
 
   const commandMode = mode === 'command'
+  if (isSpeaking && !commandMode) return
   if (!commandMode && (!wakeEnabled || samples.length > SR * 12)) return
   if (Date.now() < ignoreUntil) return
   send({ type: 'job', samples, commandMode, gateHit, partial }, [samples.buffer])
@@ -218,8 +220,8 @@ function onAudio(samples: Float32Array) {
       // Adaptive patience: a short command ends quickly (low latency), while someone dictating a long request is given room
       // to breathe between clauses. The wake word / short phrases end sooner than free speech.
       const uttMs = speechChunks * CHUNK_MS
-      const endMs = mode === 'command' ? Math.min(1500, 650 + uttMs * 0.07) : Math.min(1000, 750 + uttMs * 0.05)
-      const longEnough = uttMs > 600
+      const endMs = mode === 'command' ? Math.min(1050, 480 + uttMs * 0.05) : Math.min(750, 550 + uttMs * 0.03)
+      const longEnough = uttMs > 450
       const cap = mode === 'command' ? 70_000 : 12_000
       if ((quietRun * CHUNK_MS >= endMs && longEnough) || uttLen > (cap / 1000) * SR) {
         forceEnd()
@@ -250,6 +252,7 @@ parentPort!.on('message', (m: any) => {
       if (typeof m.wakeEnabled === 'boolean') wakeEnabled = m.wakeEnabled
       break
     case 'speaking':
+      isSpeaking = !!m.on
       if (!m.on) ignoreUntil = Date.now() + 250
       break
   }

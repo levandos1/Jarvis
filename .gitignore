@@ -4,6 +4,9 @@ release
 .shots
 .dev.log
 voice/.venv
+voice/.python/
+voice/.tools/
+voice/.wheels/
 voice/dataset
 voice/samples
 voice/*.log
@@ -19,16 +22,16 @@ RuJarvisSounds
 .tt.log
 .cn.log
 *.log
-voice/*.pth
-voice/*.wav
+voice/**/*.pth
+voice/**/*.wav
 voice/__pycache__
 .env
 .env.*
 *.local.json
 voice/ft_run
 voice/*.err
-voice/*.pt
-voice/*.safetensors
+voice/**/*.pt
+voice/**/*.safetensors
 voice/runs
 resources/native/
 native/**/bin/
@@ -37,6 +40,6 @@ resources/vendor/
 build/*.png
 release-installer/
 native/**/bin/
-
+voice/test_out/
 # Local .NET SDK (machine-specific build dependency)
 /.dotnet/

@@ -168,7 +168,7 @@ function runJob(m: Job) {
           const r = stripWake(g, m.aliases, m.sensitivity, relaxed)
           // two independent recognisers vouching for the name is stronger than one: if the streaming gate heard it
           // clearly, accept it even when the big model wrote it badly ("Джарс"), and drop the mangled first word.
-          const gateHeard = !r.hit && m.gateHit ? findWake(m.partial, m.aliases, m.sensitivity, 3, wakeThreshold(m.sensitivity) - 0.1) : null
+          const gateHeard = !r.hit && m.gateHit ? findWake(m.partial, m.aliases, m.sensitivity, 3, wakeThreshold(m.sensitivity) - 0.14) : null
           if (!r.hit && !gateHeard) {
             // Russian speech without the wake word: just conversation in the room — ignore.
             if (m.gateHit) emit({ type: 'wakeRejected', text: g })

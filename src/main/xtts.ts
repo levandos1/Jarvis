@@ -39,9 +39,15 @@ export class XttsSidecar extends EventEmitter {
     const user = join(dataDir(), 'clone')
     const dev = join(app.getAppPath(), 'voice')
     const pick = (a: string, b: string) => (existsSync(a) ? a : b)
+    const devF5 = join(dev, 'f5_server.py')
+    const devF5Model = join(dev, 'f5_ru', 'model_v2.safetensors')
+    const script =
+      existsSync(devF5) && existsSync(devF5Model)
+        ? devF5
+        : pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py'))
     return {
       python: pick(join(user, 'venv', 'Scripts', 'python.exe'), join(dev, '.venv', 'Scripts', 'python.exe')),
-      script: pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py')),
+      script,
       refs: pick(join(user, 'refs'), join(dev, 'dataset'))
     }
   }
@@ -60,7 +66,7 @@ export class XttsSidecar extends EventEmitter {
     try {
       spawnSync(
         'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+        ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\.py|f5_server\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
         { windowsHide: true, timeout: 8000 }
       )
     } catch {}
