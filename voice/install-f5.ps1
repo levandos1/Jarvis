@@ -230,23 +230,71 @@ if ($uvHelp -match '--system-certs') {
   $uvTlsArgs = @('--native-tls')
 }
 
-function Invoke-Uv([string[]]$UvArgs, [string]$Label) {
-  $all = @($uvTlsArgs + $UvArgs)
-  $prevPref = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try {
-    $output = & $uv @all 2>&1 | ForEach-Object { "$_" }
-    $code = $LASTEXITCODE
-  } finally {
-    $ErrorActionPreference = $prevPref
+function Join-ProcArgs([string[]]$ArgList) {
+  return ($ArgList | ForEach-Object {
+    if ($_ -eq '' -or $_ -match '[\s"]') {
+      '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+    } else {
+      $_
+    }
+  }) -join ' '
+}
+
+function Invoke-ProcessWithHeartbeat(
+  [string]$Exe,
+  [string[]]$ProcArgs,
+  [string]$Label,
+  [int]$StagePct = 0,
+  [string]$StageText = ''
+) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $Exe
+  $psi.Arguments = Join-ProcArgs $ProcArgs
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+
+  while (-not $proc.WaitForExit(4000)) {
+    if ($StagePct -gt 0 -and $StageText) {
+      $elapsed = [int]$sw.Elapsed.TotalSeconds
+      Emit-Stage $StagePct "$StageText ($elapsed с)..."
+    }
   }
-  if ($output) {
-    $output | ForEach-Object { Write-Host $_ }
-  }
+
+  $stdout = $outTask.GetAwaiter().GetResult()
+  $stderr = $errTask.GetAwaiter().GetResult()
+  $code = $proc.ExitCode
+  $proc.Dispose()
+
+  $lines = @()
+  if ($stdout) { $lines += ($stdout -split "`r?`n") }
+  if ($stderr) { $lines += ($stderr -split "`r?`n") }
+  $nonEmpty = $lines | Where-Object { $_.Trim() }
+  foreach ($l in $nonEmpty) { Write-Host $l }
+
   if ($code -ne 0) {
-    $tail = ($output | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
-    throw "$Label failed (exit $code)$([string]::Concat($(if ($tail) { ': ' + $tail } else { '' })))"
+    $tail = ($nonEmpty | Select-Object -Last 3) -join ' | '
+    $suffix = if ($tail) { ": $tail" } else { '' }
+    throw "$Label failed (exit $code)$suffix"
   }
+}
+
+function Invoke-Uv([string[]]$UvArgs, [string]$Label, [int]$StagePct = 0, [string]$StageText = '') {
+  $all = @($uvTlsArgs + $UvArgs)
+  Invoke-ProcessWithHeartbeat $uv $all $Label $StagePct $StageText
+}
+
+function Invoke-PyHeartbeat([string[]]$PyArgs, [string]$Label, [int]$StagePct, [string]$StageText) {
+  Invoke-ProcessWithHeartbeat $py $PyArgs $Label $StagePct $StageText
 }
 
 # 5. Create Python 3.11 venv if missing (reuse existing compatible Python when available)
@@ -310,16 +358,31 @@ if (-not $hasTorch) {
     }
   }
 
-  Emit-Stage 55 "Installing PyTorch ($channel)..."
   switch ($channel) {
-    'cu128' { $torchPkgs = @('torch==2.7.1', 'torchaudio==2.7.1'); $indexUrl = 'https://download.pytorch.org/whl/cu128' }
-    'cu124' { $torchPkgs = @('torch==2.6.0', 'torchaudio==2.6.0'); $indexUrl = 'https://download.pytorch.org/whl/cu124' }
-    'cpu'   { $torchPkgs = @('torch==2.7.1', 'torchaudio==2.7.1'); $indexUrl = 'https://download.pytorch.org/whl/cpu' }
+    'cu128' { $torchVer = '2.7.1'; $torchPkgs = @('torch==2.7.1', 'torchaudio==2.7.1'); $indexUrl = 'https://download.pytorch.org/whl/cu128' }
+    'cu124' { $torchVer = '2.6.0'; $torchPkgs = @('torch==2.6.0', 'torchaudio==2.6.0'); $indexUrl = 'https://download.pytorch.org/whl/cu124' }
+    'cpu'   { $torchVer = '2.7.1'; $torchPkgs = @('torch==2.7.1', 'torchaudio==2.7.1'); $indexUrl = 'https://download.pytorch.org/whl/cpu' }
   }
-  Invoke-Uv (@('pip', 'install', '--python', $py) + $torchPkgs + @('--index-url', $indexUrl)) 'PyTorch install'
+
+  $pyTagRaw = (& $py -c "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')" 2>$null | Select-Object -First 1)
+  $pyTag = if ($pyTagRaw) { ([string]$pyTagRaw).Trim() } else { 'cp311' }
+  $wheelDir = Join-Path $dst '.wheels'
+  $localTorchWhl = Join-Path $wheelDir "torch-$torchVer+$channel-$pyTag-$pyTag-win_amd64.whl"
+  $localAudioWhl = Join-Path $wheelDir "torchaudio-$torchVer+$channel-$pyTag-$pyTag-win_amd64.whl"
+
+  if ((Test-Path -LiteralPath $localTorchWhl -PathType Leaf) -and (Test-Path -LiteralPath $localAudioWhl -PathType Leaf)) {
+    Emit-Stage 73 "Распаковка PyTorch ($channel)..."
+    Invoke-Uv @('pip', 'install', '--python', $py, $localTorchWhl, $localAudioWhl) 'PyTorch install' 73 "Распаковка PyTorch ($channel)"
+  } else {
+    Emit-Stage 55 "Installing PyTorch ($channel)..."
+    Invoke-Uv (@('pip', 'install', '--python', $py) + $torchPkgs + @('--index-url', $indexUrl)) 'PyTorch install' 55 "Загрузка PyTorch ($channel)"
+  }
   $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)"
   if ($LASTEXITCODE -ne 0 -or $out.Count -lt 2) { throw "Failed to verify installed PyTorch" }
   $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")
+  if (Test-Path -LiteralPath $wheelDir) {
+    Remove-Item -LiteralPath $wheelDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # 7. Install F5 runtime dependencies while keeping torch/torchaudio pinned (skip if already complete)
@@ -350,7 +413,7 @@ if ($depsReady) {
       'librosa',
       'onnxruntime'
     )
-    Invoke-Uv (@('pip', 'install', '--python', $py, '--no-upgrade', '-c', $constraintFile) + $deps) 'F5 dependency install'
+    Invoke-Uv (@('pip', 'install', '--python', $py, '--no-upgrade', '-c', $constraintFile) + $deps) 'F5 dependency install' 78 'Установка F5-TTS и RUAccent'
   } finally {
     if (Test-Path -LiteralPath $constraintFile) { Remove-Item -LiteralPath $constraintFile -Force }
   }
@@ -370,9 +433,8 @@ if (-not $SkipWarmup) {
     Write-Host "RUAccent and Vocos caches already present."
     Emit-Stage 94 'Кэш RUAccent и Vocos уже готов'
   } else {
-    Emit-Stage 90 'Downloading RUAccent and Vocos caches...'
-    & $py -c "from ruaccent import RUAccent; a=RUAccent(); a.load(omograph_model_size='turbo3.1', use_dictionary=True, tiny_mode=False); from vocos import Vocos; Vocos.from_pretrained('charactr/vocos-mel-24khz'); print('Warmup complete')"
-    if ($LASTEXITCODE -ne 0) { throw "Warmup failed with exit code $LASTEXITCODE" }
+    Emit-Stage 90 'Загрузка кэша RUAccent и Vocos...'
+    Invoke-PyHeartbeat @('-c', "from ruaccent import RUAccent; a=RUAccent(); a.load(omograph_model_size='turbo3.1', use_dictionary=True, tiny_mode=False); from vocos import Vocos; Vocos.from_pretrained('charactr/vocos-mel-24khz'); print('Warmup complete')") 'Warmup' 90 'Загрузка кэша RUAccent и Vocos'
   }
 }
 

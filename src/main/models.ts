@@ -1,11 +1,11 @@
-import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, rmSync, renameSync, statSync } from 'fs'
-import { createHash } from 'crypto'
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, rmSync, renameSync, statSync } from 'fs'
 import { join, dirname } from 'path'
-import { spawn } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
 import { app, net } from 'electron'
 import type { ModelAsset, SetupProgress } from '../shared/types'
+import { downloadResumable, formatTransferDetail, parsePep503Wheel } from './wheel-fetch'
 import {
   CATALOG,
   F5_MODEL_BYTES,
@@ -69,50 +69,183 @@ async function download(url: string, dest: string, onProgress: (received: number
   renameSync(tmp, dest)
 }
 
-function sha256File(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256')
-    const stream = createReadStream(filePath)
-    stream.on('data', (chunk) => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex').toUpperCase()))
-    stream.on('error', reject)
+function getFetchFn(): typeof fetch {
+  return (net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch
+}
+
+function hasInstalledTorch(base: string): boolean {
+  const py = join(base, 'clone', 'venv', 'Scripts', 'python.exe')
+  if (!existsSync(py)) return false
+  try {
+    const res = spawnSync(py, ['-c', 'import torch, torchaudio'], { timeout: 15_000, windowsHide: true })
+    return res.status === 0
+  } catch {
+    return false
+  }
+}
+
+function detectTargetCudaChannel(): 'cu128' | 'cu124' | 'cpu' {
+  try {
+    const res = spawnSync('nvidia-smi', ['--query-gpu=compute_cap', '--format=csv,noheader'], {
+      timeout: 5000,
+      windowsHide: true,
+      encoding: 'utf8'
+    })
+    if (res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
+      const cc = first ? Number.parseFloat(first) : 0
+      if (Number.isFinite(cc) && cc >= 10.0) return 'cu128'
+      if (Number.isFinite(cc) && cc > 0) return 'cu124'
+    }
+  } catch {}
+  return 'cpu'
+}
+
+function detectTargetPyTag(base: string, pythonPath?: string): string {
+  const candidates = [join(base, 'clone', 'venv', 'Scripts', 'python.exe'), pythonPath].filter(
+    (p): p is string => Boolean(p && existsSync(p))
+  )
+  for (const py of candidates) {
+    try {
+      const res = spawnSync(
+        py,
+        [
+          '-c',
+          "import sys, platform; ok=(sys.version_info[0]==3 and 10<=sys.version_info[1]<=12 and platform.architecture()[0]=='64bit'); print(f'cp{sys.version_info[0]}{sys.version_info[1]}' if ok else '')"
+        ],
+        { timeout: 5000, windowsHide: true, encoding: 'utf8' }
+      )
+      const tag = (res.stdout || '').trim()
+      if (res.status === 0 && /^cp3(10|11|12)$/.test(tag)) return tag
+    } catch {}
+  }
+  return 'cp311'
+}
+
+async function prefetchTorchWheels(
+  base: string,
+  opts: InstallAssetOptions | undefined,
+  onProgress: (p: SetupProgress) => void
+): Promise<boolean> {
+  if (hasInstalledTorch(base)) {
+    onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 72, total: 100, detail: 'PyTorch уже установлен' })
+    return true
+  }
+  const channel = detectTargetCudaChannel()
+  const pyTag = detectTargetPyTag(base, opts?.pythonPath)
+  const version = channel === 'cu124' ? '2.6.0' : '2.7.1'
+  const fetchFn = getFetchFn()
+
+  onProgress({ id: 'f5-jarvis-voice', phase: 'downloading', received: 25, total: 100, detail: `Подготовка загрузки PyTorch (${channel})…` })
+
+  const resolveWheel = async (pkgName: 'torch' | 'torchaudio') => {
+    const indexUrl = `https://download.pytorch.org/whl/${channel}/${pkgName}/`
+    const res = await fetchFn(indexUrl, { redirect: 'follow' })
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${indexUrl}`)
+    const html = await res.text()
+    return parsePep503Wheel(html, indexUrl, pkgName, version, channel, pyTag)
+  }
+
+  let torchWheel
+  let audioWheel
+  try {
+    ;[torchWheel, audioWheel] = await Promise.all([resolveWheel('torch'), resolveWheel('torchaudio')])
+  } catch (e) {
+    console.warn('[f5] PEP 503 wheel index lookup failed, falling back to uv:', e)
+    return false
+  }
+  if (!torchWheel || !audioWheel) {
+    console.warn(`[f5] Could not find ${channel}/${pyTag} wheels in PyTorch index, falling back to uv`)
+    return false
+  }
+
+  const wheelDir = join(base, 'clone', '.wheels')
+  mkdirSync(wheelDir, { recursive: true })
+
+  await downloadResumable({
+    url: torchWheel.url,
+    dest: join(wheelDir, torchWheel.filename),
+    expectedSha256: torchWheel.sha256,
+    concurrency: 6,
+    fetchFn,
+    onProgress: (p) => {
+      const ratio = p.total > 0 ? p.received / p.total : 0
+      const pct = Math.min(70, Math.max(25, Math.round(25 + 45 * ratio)))
+      onProgress({
+        id: 'f5-jarvis-voice',
+        phase: 'downloading',
+        received: pct,
+        total: 100,
+        detail: formatTransferDetail(`PyTorch (${channel})`, p.received, p.total, p.bytesPerSec)
+      })
+    }
   })
+
+  await downloadResumable({
+    url: audioWheel.url,
+    dest: join(wheelDir, audioWheel.filename),
+    expectedSha256: audioWheel.sha256,
+    concurrency: 6,
+    fetchFn,
+    onProgress: (p) => {
+      const ratio = p.total > 0 ? p.received / p.total : 0
+      const pct = Math.min(72, Math.max(70, Math.round(70 + 2 * ratio)))
+      onProgress({
+        id: 'f5-jarvis-voice',
+        phase: 'downloading',
+        received: pct,
+        total: 100,
+        detail: formatTransferDetail(`torchaudio (${channel})`, p.received, p.total, p.bytesPerSec)
+      })
+    }
+  })
+
+  onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 72, total: 100, detail: `PyTorch (${channel}) загружен и проверен` })
+  return true
 }
 
 async function installF5Voice(base: string, onProgress: (p: SetupProgress) => void, opts?: InstallAssetOptions): Promise<void> {
   const script = resolveBundledVoice('voice/install-f5.ps1')
   if (!script) throw new Error('Bundled installer missing: voice/install-f5.ps1')
 
+  const fetchFn = getFetchFn()
+  let floorPct = 0
+
   const ckptPath = join(base, 'clone', 'f5_ru', 'model_v2.safetensors')
-  let haveValidCkpt = false
-  if (existsSync(ckptPath)) {
-    try {
-      if (statSync(ckptPath).size === F5_MODEL_BYTES) {
-        onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 32, total: 100, detail: 'Проверка модели F5…' })
-        const h = await sha256File(ckptPath)
-        if (h === F5_MODEL_SHA256) {
-          haveValidCkpt = true
-          onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 35, total: 100, detail: 'Модель F5 уже скачана — проверена' })
-        }
-      }
-    } catch {}
-  }
-  if (!haveValidCkpt) {
-    let lastEmit = 0
-    await download(F5_MODEL_URL, ckptPath, (r, t) => {
-      const now = Date.now()
-      if (now - lastEmit < 250 && r < (t || F5_MODEL_BYTES)) return
-      lastEmit = now
-      const pct = Math.min(35, Math.round((35 * r) / Math.max(t || F5_MODEL_BYTES, 1)))
-      onProgress({ id: 'f5-jarvis-voice', phase: 'downloading', received: pct, total: 100, detail: 'Загрузка F5-TTS v2 (1.26 ГБ)…' })
-    })
-    const gotHash = await sha256File(ckptPath)
-    if (gotHash !== F5_MODEL_SHA256) {
-      rmSync(ckptPath, { force: true })
-      throw new Error(`F5 checkpoint SHA-256 mismatch (got ${gotHash.slice(0, 12)}…)`)
+  const ckptRes = await downloadResumable({
+    url: F5_MODEL_URL,
+    dest: ckptPath,
+    expectedSha256: F5_MODEL_SHA256,
+    expectedBytes: F5_MODEL_BYTES,
+    concurrency: 6,
+    fetchFn,
+    onProgress: (p) => {
+      const ratio = p.total > 0 ? p.received / p.total : p.received / F5_MODEL_BYTES
+      const pct = Math.min(25, Math.round(25 * Math.min(1, ratio)))
+      floorPct = Math.max(floorPct, pct)
+      onProgress({
+        id: 'f5-jarvis-voice',
+        phase: 'downloading',
+        received: pct,
+        total: 100,
+        detail: formatTransferDetail('F5-TTS v2', p.received, p.total || F5_MODEL_BYTES, p.bytesPerSec)
+      })
     }
-    onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 35, total: 100, detail: 'Модель F5 проверена' })
-  }
+  })
+  floorPct = Math.max(floorPct, 25)
+  onProgress({
+    id: 'f5-jarvis-voice',
+    phase: 'installing',
+    received: 25,
+    total: 100,
+    detail: ckptRes.skipped ? 'Модель F5 уже скачана — проверена' : 'Модель F5 проверена'
+  })
+
+  const torchReady = await prefetchTorchWheels(base, opts, (p) => {
+    floorPct = Math.max(floorPct, p.received)
+    onProgress(p)
+  })
+  if (torchReady) floorPct = Math.max(floorPct, 72)
 
   const psArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-DataDir', base, '-SkipPiper']
   if (opts?.pythonPath) psArgs.push('-PythonPath', opts.pythonPath)
@@ -131,7 +264,7 @@ async function installF5Voice(base: string, onProgress: (p: SetupProgress) => vo
       if (!trimmed) return
       const m = /^@@STAGE\s+(\d+)\s*(.*)$/.exec(trimmed)
       if (m) {
-        const pct = Math.min(99, Number(m[1]))
+        const pct = Math.min(99, Math.max(floorPct, Number(m[1])))
         onProgress({
           id: 'f5-jarvis-voice',
           phase: pct >= 36 ? 'installing' : 'downloading',
