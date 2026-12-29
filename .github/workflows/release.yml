@@ -60,12 +60,10 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          Jarvis v1.7.1 — Resumable multi-stream PyTorch & F5 wheel downloader with live progress (Windows x64).
+          Jarvis v1.7.2 — Pixel-art 3D planet installer artwork & concise RU/EN README (Windows x64).
 
-          - Added a resumable 6-stream HTTP Range downloader with SHA-256 verification and chunk persistence (no longer restarts 3+ GB PyTorch downloads from zero).
-          - F5 setup now shows live MB downloaded and transfer speed (МБ/с) instead of appearing frozen at 55%.
-          - Pre-downloaded PyTorch & torchaudio wheels are resolved from the official PEP 503 index, installed locally by `install-f5.ps1`, and cleaned up right after verification.
-          - Replaced buffered `uv`/warmup execution in `install-f5.ps1` with deadlock-free async process runners emitting 4-second live heartbeats.
+          - Redesigned NSIS installer sidebar and header with detailed pixel-art 3D planet, tilted orbital rings, and satellites matching Jarvis's 3D Holo Core design (white wizard background and `#FFFFFF` header preserved).
+          - Replaced README.md with concise, up-to-date Russian documentation and added README.en.md (English).
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@
