@@ -4,7 +4,7 @@ import { join } from 'path'
 import { existsSync, readFileSync } from 'fs'
 import { spawn } from 'child_process'
 import { DEFAULT_SETTINGS } from '../shared/types'
-import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, ToolEvent } from '../shared/types'
+import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, Settings, ToolEvent } from '../shared/types'
 import { phraseScore, normalize } from '../shared/textmatch'
 import { SettingsStore, MemoryStore, RoutineStore, ThreadStore, dataDir } from './store'
 import { Opencode } from './opencode'
@@ -17,6 +17,15 @@ import { XttsSidecar } from './xtts'
 import { buildSystemExtra } from './agent-prompt'
 import { matchFast } from './fast-commands'
 import { pathsFor } from './models'
+import {
+  AckGuard,
+  appendSpokenHistory,
+  autoFollowupSeconds,
+  isSpeechEcho,
+  isStopCommand,
+  resolvePostSpeechAction,
+  shouldPlaySleepEarcon
+} from './dialog'
 
 let idSeq = 0
 const uid = () => `x${Date.now().toString(36)}${(idSeq++).toString(36)}`
@@ -107,6 +116,12 @@ export class Assistant extends EventEmitter implements Hub {
   private askQueue: Promise<string> = Promise.resolve('')
   private askQuestion = ''
   private ackPreparing = false
+  private ackGuard = new AckGuard()
+  private silentFollowup = false
+  private followupSuppressed = false
+  private runningRoutine = false
+  private lastSpokenText = ''
+  private lastSpokenAt = 0
   private voiceLoadingSubtitle = false
   private voiceLoadingTimer: NodeJS.Timeout | null = null
 
@@ -140,10 +155,8 @@ export class Assistant extends EventEmitter implements Hub {
       const hasParakeet = existsSync(pathsFor(dataDir()).parakeetDir)
       this.settingsStore.set({ sttV2: true, ...(hasParakeet ? { sttModel: 'parakeet-en' as const } : {}) })
     }
-    // first run with the cloned-voice engine installed: make it the default voice (still switchable in Settings)
-    if (this.xtts.available() && !this.settings().cloneOffered) {
-      this.settingsStore.set({ cloneOffered: true, voiceRu: 'xtts:jarvis', voiceEn: 'xtts:jarvis' })
-    }
+    // first run with F5 installed: activate it automatically on CUDA PCs (keep Piper default on CPU-only PCs)
+    this.activateCloneIfOffered()
     this.opencode = new Opencode(() => this.settings(), { mcpUrl: this.mcp.url, mcpToken: this.mcp.token }, this.threads)
     this.opencode.on('reset', () => this.emit('chatReset'))
     this.opencode.on('chat', (item: ChatItem) => {
@@ -216,9 +229,17 @@ export class Assistant extends EventEmitter implements Hub {
     this.emitStatus()
   }
 
+  activateCloneIfOffered(): Settings | null {
+    if (!this.xtts.available() || this.settings().cloneOffered) return null
+    if (this.xtts.isCudaReady()) {
+      return this.settingsStore.set({ cloneOffered: true, voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' })
+    }
+    return this.settingsStore.set({ cloneOffered: true })
+  }
+
   prewarmVoices() {
     const s = this.settings()
-    for (const v of [s.voiceRu, s.voiceEn]) this.tts.warm(v)
+    for (const v of new Set([s.voiceRu, s.voiceEn])) this.tts.warm(v)
     void this.prepareAcks()
     if (!s.voiceRu.startsWith('xtts:') && !s.voiceEn.startsWith('xtts:') && this.xtts.state !== 'off') this.xtts.stop()
   }
@@ -265,6 +286,7 @@ export class Assistant extends EventEmitter implements Hub {
         break
       case 'speech':
         this.userSpeaking = e.on
+        if (e.on) this.stopAck()
         this.emit('speechActivity', e.on)
         if (!e.on && e.ms) console.log(`[speech] utt end reason=${e.reason} ms=${e.ms} peak=${e.peak}`)
         if (e.on && (this.state === 'idle')) this.emit('hint', 'hearing')
@@ -302,9 +324,11 @@ export class Assistant extends EventEmitter implements Hub {
         this.commandListening = e.mode === 'command'
         if (e.mode === 'wake' && this.askResolve && e.timedOut) this.resolveAsk('')
         if (e.mode === 'wake' && this.state === 'listening') {
-          console.log(`[speech] mode->wake (timedOut=${!!e.timedOut}) -> idle`)
+          const quiet = this.silentFollowup
+          this.silentFollowup = false
+          console.log(`[speech] mode->wake (timedOut=${!!e.timedOut}, silent=${quiet}) -> idle`)
           this.setState('idle')
-          if (e.timedOut) this.emit('earcon', 'sleep')
+          if (shouldPlaySleepEarcon(!!e.timedOut, quiet)) this.emit('earcon', 'sleep')
         }
         break
       case 'transcript':
@@ -443,15 +467,62 @@ export class Assistant extends EventEmitter implements Hub {
     }
   }
 
+  private ackEligibility() {
+    const s = this.settings()
+    return {
+      wakeAck: s.wakeAck,
+      voiceEnabled: s.voiceEnabled,
+      speakingDepth: this.speakingDepth,
+      userSpeaking: this.userSpeaking,
+      hasPendingJobs: this.speech.hasPendingJobs
+    }
+  }
+
+  private followupContext(interrupted = false) {
+    return {
+      lastWasVoice: this.lastWasVoice,
+      followupSuppressed: this.followupSuppressed,
+      runningRoutine: this.runningRoutine,
+      agentBusy: this.opencode?.isBusy ?? false,
+      turnErrored: this.turnErrored,
+      hasPendingAsk: !!this.askResolve,
+      pendingConfirms: this.pendingConfirms.size,
+      hasControlPrompt: !!this.controlPrompt,
+      followupSeconds: this.settings().followupSeconds,
+      interrupted
+    }
+  }
+
+  private openFollowup() {
+    if (this.commandListening && this.state === 'listening') return
+    this.silentFollowup = true
+    this.commandListening = true
+    this.speech.listenFor(autoFollowupSeconds(this.settings().followupSeconds))
+    this.setState('listening')
+  }
+
+  private stopAck() {
+    const playId = this.ackGuard.interrupt()
+    if (!playId) return
+    this.emit('stopPlayback')
+    const r = this.playResolvers.get(playId)
+    this.playResolvers.delete(playId)
+    r?.()
+  }
+
   /** Say "Yes, sir?" (or a time-of-day greeting) the moment the wake word is confirmed, so the user knows Jarvis heard them. */
   async ack(langHint = '') {
     const s = this.settings()
-    if (s.wakeAck === 'off' || !s.voiceEnabled || this.speakingDepth > 0) return
+    const epoch = this.ackGuard.begin(this.ackEligibility())
+    if (epoch === null) return
     const lang: 'ru' | 'en' = langHint === 'ru' || langHint === 'en' ? langHint : this.lastLang
     this.lastLang = lang
     const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
     let wav: Buffer | undefined
     let label = ''
+    let playId = ''
+    let started = false
+    let playTimeout: NodeJS.Timeout | null = null
     try {
       const real = lang === 'ru' && voice.startsWith('xtts:') ? this.realAckClips() : []
       if (real.length) {
@@ -478,24 +549,33 @@ export class Assistant extends EventEmitter implements Hub {
         }
         label = line
       }
-      if (!wav) return
+      playId = uid()
+      if (!wav || !this.ackGuard.startPlayback(epoch, playId, this.ackEligibility())) return
+      started = true
       this.lastAck = label
       this.lastAckAt = Date.now()
       this.speakingDepth++
       this.speech.speaking(true)
       this.voiceLoadingSubtitle = false
       this.emit('subtitle', label)
-      await Promise.race([this.play({ id: uid(), wav, fx: s.voiceFx, volume: s.voiceVolume }), new Promise((r) => setTimeout(r, wavMillis(wav!) + 4000))])
+      await Promise.race([
+        this.play({ id: playId, wav, fx: s.voiceFx, volume: s.voiceVolume }),
+        new Promise<void>((r) => {
+          playTimeout = setTimeout(r, wavMillis(wav!) + 4000)
+        })
+      ])
     } catch (e) {
       console.warn('[ack] failed', (e as Error).message)
     } finally {
-      if (wav) {
+      if (playTimeout) clearTimeout(playTimeout)
+      if (started) {
+        const { completedNaturally } = this.ackGuard.finish(playId, epoch)
         this.speakingDepth = Math.max(0, this.speakingDepth - 1)
         if (this.speakingDepth === 0) {
           this.speech.speaking(false)
           this.emit('subtitle', '')
           // Refresh the command listening window AFTER the greeting finishes so the greeting doesn't eat the user's time
-          if (this.commandListening && this.state === 'listening') {
+          if (completedNaturally && this.commandListening && this.state === 'listening') {
             this.speech.listenFor(s.followupSeconds)
           }
         }
@@ -511,6 +591,7 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   private onWake() {
+    this.silentFollowup = false
     if (this.speakingDepth > 0) this.stopSpeaking()
     this.emit('wake')
     this.setState('listening')
@@ -525,6 +606,13 @@ export class Assistant extends EventEmitter implements Hub {
       this.setState('listening')
       return
     }
+    if (!viaWake && !this.askResolve && isSpeechEcho(text, this.lastSpokenText, Date.now() - this.lastSpokenAt)) {
+      this.commandListening = true
+      this.speech.listenFor(autoFollowupSeconds(this.settings().followupSeconds))
+      this.setState('listening')
+      return
+    }
+    this.silentFollowup = false
     if (this.askResolve) {
       if (this.isQuestionEcho(text)) {
         // engine.ts exits command mode on every transcript — re-open it so Jarvis keeps waiting for the real answer!
@@ -552,6 +640,9 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** Entry point for anything the user says or types. */
   async handleCommand(text: string, via: 'voice' | 'text', lang = '') {
+    this.silentFollowup = false
+    this.lastSpokenText = ''
+    this.turnErrored = false
     this.lastWasVoice = via === 'voice'
     this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
     if (this.speakingDepth > 0) this.stopSpeaking()
@@ -559,6 +650,8 @@ export class Assistant extends EventEmitter implements Hub {
       this.mcp.computer.cancel() // a new request supersedes the running one: drop any queued clicks/keys
       await this.opencode.abort()
     }
+    // Reset after aborting a superseded turn so its turnEnd cannot suppress follow-up for the new turn.
+    this.followupSuppressed = false
     this.emit('chat', { id: uid(), kind: 'user', text, at: Date.now(), via } satisfies ChatItem)
 
     const curS = this.settings()
@@ -569,14 +662,18 @@ export class Assistant extends EventEmitter implements Hub {
       this.showVoiceLoading(this.lastLang)
     }
 
-    const quick = text.toLowerCase().replace(/[^\p{L}\s]/gu, '').trim()
-    if (/^(стоп|отмена|отмени|хватит|замолчи|stop|cancel|abort|enough|never ?mind)$/.test(quick)) {
+    if (isStopCommand(text)) {
+      this.followupSuppressed = true
+      this.commandListening = false
+      this.speech.cancelListen()
       this.mcp.computer.cancel()
       await this.opencode.abort()
       this.stopSpeaking()
       this.setState('idle')
       return
     }
+
+    const quick = text.toLowerCase().replace(/[^\p{L}\s]/gu, '').trim()
 
     if (/^(новый (диалог|чат|разговор)|начни (с начала|заново|сначала)|забудь (разговор|диалог|всё что было)|new (chat|conversation|thread)|start (over|fresh)|forget (this|the) (chat|conversation))$/.test(quick)) {
       await this.opencode.newThread()
@@ -606,9 +703,11 @@ export class Assistant extends EventEmitter implements Hub {
     if (r) {
       this.emit('chat', { id: uid(), kind: 'system', text: `▶ ${r.name}`, at: Date.now() } satisfies ChatItem)
       this.setState('thinking')
+      this.runningRoutine = true
       try {
         await this.runRoutine(r)
       } finally {
+        this.runningRoutine = false
         this.setState('idle')
       }
       return
@@ -732,8 +831,9 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   private async onTurnEnd() {
+    if (this.opencode?.aborted) this.followupSuppressed = true
     // Weaker models sometimes forget to call jarvis_say — speak the response so voice requests aren't truncated.
-    if (this.lastWasVoice && !this.sayCalledThisTurn && this.lastAssistantText.trim()) {
+    if (!this.followupSuppressed && this.lastWasVoice && !this.sayCalledThisTurn && this.lastAssistantText.trim()) {
       const gist = this.lastAssistantText
         .replace(/```[\s\S]*?```/g, ' ')
         .replace(/[*_`#>\[\]()]/g, '')
@@ -744,7 +844,12 @@ export class Assistant extends EventEmitter implements Hub {
         if (first) await this.say(first)
       }
     }
-    if (this.speakingDepth === 0) this.setState('idle')
+    if (this.speakingDepth === 0) {
+      const next = resolvePostSpeechAction(this.followupContext(false))
+      if (next === 'followup') this.openFollowup()
+      else if (next === 'ask-listening') this.setState('listening')
+      else if (!this.commandListening) this.setState('idle')
+    }
   }
 
   // ---------------------------------------------------------------- speaking
@@ -762,7 +867,8 @@ export class Assistant extends EventEmitter implements Hub {
     const s = this.settings()
     const lang = detectLang(clean)
     let voice = lang === 'ru' ? s.voiceRu : s.voiceEn
-    if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-denis-medium' : 'jarvis-high'
+    if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
+    if (!this.tts.available(voice)) voice = lang === 'ru' ? 'jarvis-high' : 'ru_RU-jarvis-medium'
     const ok = s.voiceEnabled && this.tts.available(voice)
     const fx = s.voiceFx
     const epoch = this.sayEpoch
@@ -792,7 +898,7 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
-    // Never fall back to Piper (Denis) while Jarvis's main voice is loading
+    // Never fall back to Piper while Jarvis's main voice is loading
     if (chunk.voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
       this.showVoiceLoading(chunk.lang)
       try {
@@ -815,6 +921,8 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   private async drainSpeechQueue() {
+    const startEpoch = this.sayEpoch
+    let spokeAny = false
     this.speechDraining = true
     this.speakingDepth++
     this.speech.speaking(true)
@@ -829,6 +937,9 @@ export class Assistant extends EventEmitter implements Hub {
         try {
           if (cur.highlights.length) void this.overlay.show(cur.highlights)
           if (!cur.ok) {
+            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
+            this.lastSpokenAt = Date.now()
+            spokeAny = true
             this.voiceLoadingSubtitle = false
             this.emit('subtitle', cur.text)
             const ms = Math.min(6000, 700 + cur.text.length * 55)
@@ -846,6 +957,9 @@ export class Assistant extends EventEmitter implements Hub {
           } else {
             const wav = await (cur.wav ?? this.synthChunk(cur))
             if (cur.epoch !== this.sayEpoch) continue
+            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
+            this.lastSpokenAt = Date.now()
+            spokeAny = true
             this.speechPlaying = true
             this.prefetchNext()
             this.voiceLoadingSubtitle = false
@@ -869,10 +983,17 @@ export class Assistant extends EventEmitter implements Hub {
       this.speechDraining = false
       this.speakingDepth = Math.max(0, this.speakingDepth - 1)
       this.lastSpeechAt = Date.now()
+      if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
       if (this.speakingDepth === 0) {
         this.speech.speaking(false)
         this.emit('subtitle', '')
-        if (this.state === 'speaking') this.setState(this.opencode.isBusy ? 'thinking' : 'idle')
+        if (this.state === 'speaking') {
+          const next = resolvePostSpeechAction(this.followupContext(this.sayEpoch !== startEpoch))
+          if (next === 'ask-listening') this.setState('listening')
+          else if (next === 'thinking') this.setState('thinking')
+          else if (next === 'followup') this.openFollowup()
+          else this.setState('idle')
+        }
       }
     }
   }
@@ -892,6 +1013,10 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** Stop button / abort IPC: cancel the agent turn and any in-flight computer actions. */
   async abortTask() {
+    this.followupSuppressed = true
+    this.silentFollowup = false
+    this.commandListening = false
+    this.speech.cancelListen()
     this.mcp.computer.cancel()
     await this.opencode.abort()
     this.stopSpeaking()
@@ -900,6 +1025,7 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   stopSpeaking() {
+    this.ackGuard.interrupt()
     this.sayEpoch++ // also cancels lines that are still queued
     this.speakAbort.aborted = true
     for (const c of this.speechQueue.splice(0)) c.done()
@@ -1048,6 +1174,10 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** Emergency stop (global hotkey): cancel the task, silence, drop permissions, kill the glow. */
   emergencyStop() {
+    this.followupSuppressed = true
+    this.silentFollowup = false
+    this.commandListening = false
+    this.speech.cancelListen()
     this.mcp.computer.cancel()
     this.grantedThreads.clear()
     this.controlPrompt = null
@@ -1180,6 +1310,10 @@ export class Assistant extends EventEmitter implements Hub {
     const waiting = this.askResolve || this.pendingConfirms.size > 0 || this.controlPrompt
     if (!this.opencode?.isBusy || waiting || this.speakingDepth > 0) return
     if (Date.now() - this.opencode.lastEventAt > 150_000) {
+      this.followupSuppressed = true
+      this.silentFollowup = false
+      this.commandListening = false
+      this.speech.cancelListen()
       this.mcp.computer.cancel()
       void this.opencode.abort()
       this.setControl(false)
@@ -1307,6 +1441,7 @@ export class Assistant extends EventEmitter implements Hub {
 
   // ---------------------------------------------------------------- manual controls
   toggleListen() {
+    this.silentFollowup = false
     if (this.state === 'listening') {
       this.commandListening = false
       this.speech.cancelListen()

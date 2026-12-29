@@ -177,6 +177,10 @@ export class SpeechEngine extends EventEmitter {
     return !!this.child
   }
 
+  get hasPendingJobs(): boolean {
+    return this.queue.length > 0
+  }
+
   private enqueue(m: Omit<Job, 'id'>) {
     this.queue.push({ ...m, id: ++this.seq })
     this.ensureChild()

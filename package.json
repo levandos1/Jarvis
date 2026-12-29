@@ -1,7 +1,7 @@
 {
   "name": "jarvis-assistant",
   "productName": "Jarvis",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Voice-first AI desktop assistant powered by the opencode agent harness",
   "main": "out/main/index.js",
   "author": "Jarvis contributors",
@@ -16,6 +16,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "models": "tsx scripts/download-models.mts",
+    "install:piper": "powershell -ExecutionPolicy Bypass -File voice/install-piper.ps1",
+    "install:f5": "powershell -ExecutionPolicy Bypass -File voice/install-f5.ps1",
     "dist": "npm run native && electron-vite build && electron-builder --win --x64",
     "test": "tsx --test tests/*.test.mts",
     "native": "dotnet build native/JarvisNative -c Release -v q && node scripts/vendor.mjs",
@@ -85,6 +87,20 @@
           "icon.png",
           "native/**",
           "vendor/**"
+        ]
+      },
+      {
+        "from": "voice",
+        "to": "voice",
+        "filter": [
+          "f5_server.py",
+          "pronunciation.json",
+          "install-f5.ps1",
+          "install-piper.ps1",
+          "install-clone.ps1",
+          "f5_ru/vocab.txt",
+          "ref/**",
+          "piper/**"
         ]
       }
     ],

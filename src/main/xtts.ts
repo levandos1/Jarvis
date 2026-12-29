@@ -1,5 +1,5 @@
 import { spawn, spawnSync, ChildProcess } from 'child_process'
-import { appendFileSync, existsSync, readdirSync, writeFileSync } from 'fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { createServer } from 'net'
 import { app } from 'electron'
@@ -20,10 +20,10 @@ function freePort(): Promise<number> {
 }
 
 /**
- * Optional GPU voice-cloning engine (XTTS-v2) running as a Python sidecar. It speaks in the voice of the user's own
- * reference clips (Russian *and* English). Layout, first match wins:
- *   <userData>/clone/{venv, xtts_server.py, refs}      — installed copy
- *   <app>/voice/{.venv, xtts_server.py, dataset}       — development checkout
+ * Optional local GPU voice engine (F5-TTS_RUSSIAN v2 + RUAccent, or legacy XTTS-v2) running as a Python sidecar.
+ * Layout, first match wins:
+ *   <userData>/clone/{venv, f5_server.py, f5_ru/model_v2.safetensors, refs}  — installed copy (install-f5.ps1)
+ *   <app>/voice/{.venv, f5_server.py, f5_ru/model_v2.safetensors, dataset|ref} — development checkout
  */
 export class XttsSidecar extends EventEmitter {
   state: CloneState = 'off'
@@ -37,25 +37,65 @@ export class XttsSidecar extends EventEmitter {
 
   paths() {
     const user = join(dataDir(), 'clone')
+    if (app.isPackaged) {
+      return {
+        python: join(user, 'venv', 'Scripts', 'python.exe'),
+        script: join(user, 'f5_server.py'),
+        refs: join(user, 'refs')
+      }
+    }
     const dev = join(app.getAppPath(), 'voice')
     const pick = (a: string, b: string) => (existsSync(a) ? a : b)
+    const hasWav = (dir: string) => {
+      try {
+        return existsSync(dir) && readdirSync(dir).some((f) => f.endsWith('.wav'))
+      } catch {
+        return false
+      }
+    }
+    const userF5 = join(user, 'f5_server.py')
+    const userF5Model = join(user, 'f5_ru', 'model_v2.safetensors')
     const devF5 = join(dev, 'f5_server.py')
     const devF5Model = join(dev, 'f5_ru', 'model_v2.safetensors')
-    const script =
-      existsSync(devF5) && existsSync(devF5Model)
-        ? devF5
-        : pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py'))
+    const devRefs = hasWav(join(dev, 'dataset')) ? join(dev, 'dataset') : join(dev, 'ref')
+    if (existsSync(userF5) && existsSync(userF5Model)) {
+      return {
+        python: pick(join(user, 'venv', 'Scripts', 'python.exe'), join(dev, '.venv', 'Scripts', 'python.exe')),
+        script: userF5,
+        refs: hasWav(join(user, 'refs')) ? join(user, 'refs') : devRefs
+      }
+    }
+    if (existsSync(devF5) && existsSync(devF5Model)) {
+      return {
+        python: pick(join(dev, '.venv', 'Scripts', 'python.exe'), join(user, 'venv', 'Scripts', 'python.exe')),
+        script: devF5,
+        refs: hasWav(devRefs) ? devRefs : join(user, 'refs')
+      }
+    }
     return {
       python: pick(join(user, 'venv', 'Scripts', 'python.exe'), join(dev, '.venv', 'Scripts', 'python.exe')),
-      script,
-      refs: pick(join(user, 'refs'), join(dev, 'dataset'))
+      script: pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py')),
+      refs: hasWav(join(user, 'refs')) ? join(user, 'refs') : devRefs
     }
   }
 
   available(): boolean {
     const p = this.paths()
     try {
+      const userClone = join(dataDir(), 'clone')
+      if (p.script.startsWith(userClone) && !existsSync(join(userClone, '.f5-installed.json'))) return false
       return existsSync(p.python) && existsSync(p.script) && existsSync(p.refs) && readdirSync(p.refs).some((f) => f.endsWith('.wav'))
+    } catch {
+      return false
+    }
+  }
+
+  isCudaReady(): boolean {
+    const marker = join(dataDir(), 'clone', '.f5-installed.json')
+    if (!existsSync(marker)) return true // dev checkout
+    try {
+      const meta = JSON.parse(readFileSync(marker, 'utf8')) as { cudaAvailable?: boolean }
+      return Boolean(meta.cudaAvailable)
     } catch {
       return false
     }
@@ -92,9 +132,19 @@ export class XttsSidecar extends EventEmitter {
     this.port = await freePort()
     const p = this.paths()
     this.killStale()
+    const userClone = join(dataDir(), 'clone')
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+    if (p.script.startsWith(userClone)) {
+      const cacheRoot = join(userClone, '.cache')
+      const hfHome = join(cacheRoot, 'huggingface')
+      env.HF_HOME = hfHome
+      env.HUGGINGFACE_HUB_CACHE = join(hfHome, 'hub')
+      env.TORCH_HOME = join(cacheRoot, 'torch')
+      env.XDG_CACHE_HOME = cacheRoot
+    }
     const proc = spawn(p.python, [p.script, '--refs', p.refs, '--port', String(this.port), '--eq', '0.5', '--parent', String(process.pid)], {
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      env
     })
     this.proc = proc
     let log = ''

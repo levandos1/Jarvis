@@ -41,6 +41,19 @@ export class SettingsStore extends JsonStore<Settings> {
   constructor() {
     super(join(dataDir(), 'settings.json'), { ...DEFAULT_SETTINGS })
     this.data = { ...DEFAULT_SETTINGS, ...this.data }
+    const legacyRuVoices = new Set([
+      'ru_RU-denis-medium',
+      'ru_RU-dmitri-medium',
+      'ru_RU-ruslan-medium',
+      'ru_RU-irina-medium'
+    ])
+    const legacyEnVoices = new Set(['jarvis-medium', 'ru_RU-jarvis-medium'])
+    const patch: Partial<Settings> = {}
+    if (legacyRuVoices.has(this.data.voiceRu)) patch.voiceRu = 'ru_RU-jarvis-medium'
+    if (legacyEnVoices.has(this.data.voiceEn)) patch.voiceEn = 'jarvis-high'
+    if (Object.keys(patch).length) {
+      this.data = { ...this.data, ...patch }
+    }
   }
   get(): Settings {
     return this.data

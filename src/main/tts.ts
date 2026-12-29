@@ -4,6 +4,17 @@ import { join, dirname } from 'path'
 import { EventEmitter } from 'events'
 import type { XttsSidecar } from './xtts'
 import { resourcePath } from './paths'
+import { preparePiperRuText } from './tts-ru'
+
+/** Read default inference.length_scale from Piper's `<model>.json` sidecar so calibrated tempo is preserved. */
+function readModelLengthScale(modelPath: string): number {
+  try {
+    const meta = JSON.parse(readFileSync(`${modelPath}.json`, 'utf8')) as { inference?: { length_scale?: unknown } }
+    const val = meta.inference?.length_scale
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val
+  } catch {}
+  return 1
+}
 
 /** Piper needs the VC++ runtime; the app ships it in resources/native/vcrt for PCs without the redistributable. */
 function piperEnv() {
@@ -20,6 +31,7 @@ class PiperVoice {
   private queue: { resolve: (p: string) => void; reject: (e: Error) => void }[] = []
   private buf = ''
   private outDir: string
+  private baseLengthScale: number
 
   constructor(
     private exe: string,
@@ -29,12 +41,17 @@ class PiperVoice {
   ) {
     this.outDir = join(tmpRoot, id)
     mkdirSync(this.outDir, { recursive: true })
+    this.baseLengthScale = readModelLengthScale(model)
+  }
+
+  scaleFor(speed: number): number {
+    return Math.min(2.2, Math.max(0.5, this.baseLengthScale / (speed || 1)))
   }
 
   private start() {
     const p = spawn(
       this.exe,
-      ['--model', this.model, '--json-input', '--output_dir', this.outDir, '--quiet'],
+      ['--model', this.model, '--json-input', '--output_dir', this.outDir, '--sentence_silence', '0.25', '--quiet'],
       { cwd: dirname(this.exe), env: piperEnv(), windowsHide: true }
     )
     p.stdout.on('data', (d) => {
@@ -120,8 +137,9 @@ export class Tts extends EventEmitter {
       v = new PiperVoice(this.paths.piperExe, this.paths.voice(voiceId), this.tmpRoot, voiceId)
       this.voices.set(voiceId, v)
     }
-    const lengthScale = Math.min(2, Math.max(0.5, 1 / speed))
-    const file = await v.synth(text, lengthScale)
+    const prepared = lang === 'ru' ? preparePiperRuText(text) : text
+    const lengthScale = v.scaleFor(speed)
+    const file = await v.synth(prepared, lengthScale)
     const buf = readFileSync(file)
     rmSync(file, { force: true })
     return buf

@@ -67,7 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sttModel: 'parakeet-en',
   sttLanguage: 'auto',
   voiceEnabled: true,
-  voiceRu: 'ru_RU-denis-medium',
+  voiceRu: 'ru_RU-jarvis-medium',
   voiceEn: 'jarvis-high',
   voiceSpeed: 1,
   voiceVolume: 0.9,
@@ -248,10 +248,31 @@ export interface ModelAsset {
 
 export interface SetupProgress {
   id: string
-  phase: 'downloading' | 'extracting' | 'done' | 'error'
+  phase: 'downloading' | 'extracting' | 'installing' | 'skipped' | 'done' | 'error'
   received: number
   total: number
+  detail?: string
   error?: string
+}
+
+export interface PythonCandidate {
+  path: string
+  version: string
+  major: number
+  minor: number
+  patch: number
+  arch: 'x64' | 'x86' | 'arm64' | 'unknown'
+  source: 'jarvis-venv' | 'jarvis-portable' | 'system-py' | 'system-path'
+}
+
+export interface PythonStatus {
+  status: 'ok' | 'missing' | 'incompatible'
+  recommended: string
+  minVersion: string
+  maxVersion: string
+  compatible?: PythonCandidate
+  found: PythonCandidate[]
+  reason?: string
 }
 
 export interface AppStatus {

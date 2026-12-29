@@ -1135,14 +1135,24 @@ textarea:focus-visible {
 }
 
 .asset {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 6px 14px;
-  padding: 10px 0;
+  padding: 10px 8px;
   align-items: center;
+  border-left: 2px solid transparent;
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease);
 }
 .asset + .asset {
   border-top: 1px solid var(--line);
+}
+.asset.is-active {
+  background: linear-gradient(90deg, var(--accent-soft), transparent 85%);
+  border-left-color: var(--accent);
+}
+.asset.is-error {
+  border-left-color: var(--danger);
 }
 .asset .nm {
   display: flex;
@@ -1154,18 +1164,177 @@ textarea:focus-visible {
   font-family: var(--mono);
   font-size: 11.5px;
 }
+.asset-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.asset-status.ok {
+  color: var(--ok);
+}
+.asset-status.active {
+  color: var(--accent);
+}
+.asset-status.warn {
+  color: var(--warn);
+}
+.asset-status.bad {
+  color: var(--danger);
+}
+.check-pop {
+  animation: check-pop 0.34s var(--ease) both;
+}
+@keyframes check-pop {
+  0% {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
 .bar {
   grid-column: 1 / -1;
-  height: 4px;
+  height: 5px;
   background: var(--bg);
   border: 1px solid var(--line);
   overflow: hidden;
+  position: relative;
 }
 .bar i {
   display: block;
   height: 100%;
   background: var(--accent);
-  transition: width 0.25s;
+  position: relative;
+  overflow: hidden;
+  transition: width 0.28s var(--ease);
+}
+.bar.active i {
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.bar.active i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: bar-shimmer 1.35s linear infinite;
+}
+@keyframes bar-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+.bar.indeterminate i {
+  width: 38% !important;
+  animation: bar-indeterminate 1.25s ease-in-out infinite;
+}
+@keyframes bar-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  50% {
+    transform: translateX(120%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+.setup-overall {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  border-radius: var(--radius);
+}
+.setup-overall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.setup-overall-head b {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.python-card {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 184, 77, 0.48);
+  background: rgba(255, 184, 77, 0.07);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.python-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn);
+}
+.python-card-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--warn);
+  flex-shrink: 0;
+  animation: dl-pulse 1.4s ease-in-out infinite;
+}
+.python-card p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.python-card-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.inline-progress {
+  padding: 0 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inline-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--accent);
+}
+@keyframes dl-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
 }
 
 /* ---------------------------------------------------------------- routines & memory (life 2.0 inspired) */
@@ -1378,6 +1547,7 @@ textarea:focus-visible {
 }
 
 .banner {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1389,6 +1559,28 @@ textarea:focus-visible {
   color: var(--warn);
   font-family: var(--mono);
   font-size: 12px;
+  overflow: hidden;
+}
+.banner.is-downloading {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+  padding-bottom: 11px;
+}
+.banner .bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  border: 0;
+  background: rgba(var(--accent-rgb), 0.14);
+}
+.banner-meta {
+  margin-left: auto;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 :root[data-theme='light'] .banner {
   color: #8a5600;

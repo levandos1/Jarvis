@@ -58,9 +58,15 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          First independent Jarvis release. Removed promotional recording and runtime demo/debug hooks; Windows x64 full installer built on a dedicated local runner.
+          Jarvis v1.4.0 — Self-contained local voice assistant release (Windows x64).
 
-          Download while signed in to GitHub. The installer is unsigned; verify SHA256SUMS.txt before installation. On-device speech models may download separately. Private automatic updates require authorized access; no token is embedded.
+          - Local TTS engines: F5-TTS_RUSSIAN v2 + RUAccent, custom Russian Piper (ru_RU-jarvis-medium), and English Jarvis High (jarvis-high).
+          - All downloaded models, Python runtime, venv, and caches stay inside %APPDATA%\Jarvis (no clutter outside app data).
+          - Smart startup installer skips already downloaded/verified resources and checks Python 3.10-3.12 (x64) compatibility before offering an isolated Python 3.11 install.
+          - Animated download, unpacking, and installation progress UI in Setup modal, banner, and Settings.
+          - Natural voice dialog improvements (patient endpointing, ACK barge-in/suppression, auto follow-up window with echo guard) and Russian numbers normalization.
+
+          Unsigned installer: verify SHA256SUMS.txt before installation. Private automatic updates require authorized access; no token is embedded.
           '@
           gh release create $tag $exe "$exe.blockmap" 'release\latest.yml' 'release\SHA256SUMS.txt' --verify-tag --title "Jarvis $tag" --notes "$notes"
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

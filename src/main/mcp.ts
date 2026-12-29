@@ -228,9 +228,9 @@ export class JarvisMcp {
       'say',
       {
         description:
-          'Speak aloud (the only way to talk). Returns immediately; speech splits into sentences and streams smoothly in the background. Keep normal replies to 1–2 short sentences; when asked for a story, poem, detailed explanation, or reading text aloud, pass the FULL text in ONE single say call (never split a story into multiple say calls). Never read code, file paths, or URLs.',
+          'Speak aloud (the only way to talk). Returns immediately; speech splits into sentences and streams smoothly in the background. Keep normal replies to 1–2 short sentences; when asked for a story, poem, detailed explanation, or reading text aloud, pass the FULL text in ONE single say call (never split a story into multiple say calls). Never read code, file paths, or URLs. For Russian speech, write all numbers, negative numbers, decimals, percentages, dates, and times in Russian words inflected for the grammatical case and gender of the sentence (e.g. «минус двести тридцать два», «тридцать один», «сорок три тысячи четыреста тридцать четыре»), never digits.',
         inputSchema: {
-          text: z.string().describe("what to say in the user's language (short for routine replies, or the complete text in one call for stories/explanations)"),
+          text: z.string().describe("what to say in the user's language (short for routine replies, or the complete text in one call for stories/explanations; for Russian, write all numbers, negative numbers, percentages, dates, and times in inflected Russian words, never digits)"),
           highlight: z.array(targetSchema).optional(),
           wait: z.boolean().optional().describe('block until the line has been spoken (default false: keep working while speaking)')
         }

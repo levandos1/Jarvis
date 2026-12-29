@@ -1,10 +1,11 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
-import { IPC, type Settings, type SetupProgress } from '../shared/types'
+import { IPC, type PythonStatus, type Settings, type SetupProgress } from '../shared/types'
 import { Assistant } from './assistant'
 import { dataDir } from './store'
 import { listAssets, installAsset } from './models'
+import { detectPython } from './python-check'
 import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
@@ -298,7 +299,8 @@ function wireIpc() {
   ipcMain.handle(IPC.toggleListen, () => assistant.toggleListen())
 
   ipcMain.handle(IPC.modelAssets, () => listAssets(dataDir()))
-  ipcMain.handle(IPC.modelDownload, (_e, ids: string[]) => installAssets(ids))
+  ipcMain.handle(IPC.modelDownload, (_e, ids: string[], opts?: { allowPythonInstall?: boolean }) => installAssets(ids, 1, opts))
+  ipcMain.handle('python:check', () => refreshPythonStatus())
 
   ipcMain.handle(IPC.routines, () => assistant.routines.list())
   ipcMain.handle(IPC.routinesSave, (_e, r) => assistant.routines.save1(r))
@@ -370,7 +372,7 @@ function wireIpc() {
   })
   ipcMain.handle('voice:extra', () => {
     const out: { id: string; name: string; lang: 'ru' | 'en' | 'both' }[] = []
-    if (assistant.xtts.available()) out.push({ id: 'xtts:jarvis', name: 'Jarvis — cloned from your clips (local GPU, RU + EN)', lang: 'both' })
+    if (assistant.xtts.available()) out.push({ id: 'xtts:jarvis', name: 'Джарвис — F5-TTS v2 (локальный, RU + EN)', lang: 'both' })
     return out
   })
   ipcMain.handle('voice:preview', async (_e, text: string, voice: string) => {
@@ -408,20 +410,62 @@ function wireIpc() {
   ipcMain.on(IPC.ttsEnded, (_e, id: string) => assistant.onPlayEnded(id))
 }
 
+// ---- Python compatibility check (never silently update/download Python without user consent) ----
+let pythonStatus: PythonStatus | null = null
+function refreshPythonStatus(): PythonStatus {
+  pythonStatus = detectPython(dataDir(), {
+    includeDev: !app.isPackaged,
+    devVoiceDir: join(app.getAppPath(), 'voice')
+  })
+  broadcast('python:changed', pythonStatus)
+  return pythonStatus
+}
+
 // ---- dependency installer: one queue, so the launch-time auto install and the Setup button never race ----
 let installChain: Promise<unknown> = Promise.resolve()
-function installAssets(ids: string[], tries = 1) {
+function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: boolean }) {
   const run = async () => {
     for (const id of ids) {
-      if (listAssets(dataDir()).find((a) => a.id === id)?.installed) continue
-      for (let n = 1; n <= tries; n++) {
+      if (listAssets(dataDir()).find((a) => a.id === id)?.installed) {
+        toUi(IPC.modelProgress, { id, phase: 'skipped', received: 1, total: 1 } satisfies SetupProgress)
+        continue
+      }
+      let f5Opts: { pythonPath?: string; allowPythonInstall?: boolean } | undefined
+      if (id === 'f5-jarvis-voice') {
+        const py = pythonStatus ?? refreshPythonStatus()
+        if (py.status !== 'ok' && !opts?.allowPythonInstall) {
+          broadcast('python:changed', py)
+          continue
+        }
+        f5Opts = {
+          pythonPath: py.status === 'ok' ? py.compatible?.path : undefined,
+          allowPythonInstall: Boolean(opts?.allowPythonInstall)
+        }
+      }
+      const maxTries = id === 'f5-jarvis-voice' ? Math.min(tries, 2) : tries
+      let installedOk = false
+      for (let n = 1; n <= maxTries; n++) {
         try {
-          await installAsset(dataDir(), id, (p: SetupProgress) => toUi(IPC.modelProgress, p))
+          await installAsset(dataDir(), id, (p: SetupProgress) => toUi(IPC.modelProgress, p), f5Opts)
+          installedOk = true
           break
         } catch (e) {
-          console.error(`download failed (${n}/${tries})`, id, e)
-          if (n < tries) await new Promise((r) => setTimeout(r, 3000 * n))
+          console.error(`download failed (${n}/${maxTries})`, id, e)
+          if (n < maxTries) await new Promise((r) => setTimeout(r, 3000 * n))
         }
+      }
+      if (installedOk) {
+        if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
+        if (id === 'f5-jarvis-voice') {
+          refreshPythonStatus()
+          const updated = assistant.activateCloneIfOffered()
+          if (updated) broadcast(IPC.settingsChanged, updated)
+        }
+        if (id === 'ru_RU-jarvis-medium' || id === 'jarvis-high' || id === 'piper-runtime' || id === 'f5-jarvis-voice') {
+          assistant.prewarmVoices()
+        }
+        assistant.emitStatus()
+        broadcast('assets:changed', listAssets(dataDir()))
       }
     }
     assistant.prewarmVoices()
@@ -438,11 +482,14 @@ function installAssets(ids: string[], tries = 1) {
 
 /** Downloads every required model the app is missing, without waiting for the user; retries later while offline. */
 async function autoInstall() {
-  const missing = () => listAssets(dataDir()).filter((a) => a.required && !a.installed).map((a) => a.id)
-  if (!missing().length) return
-  console.log('[setup] auto-installing', missing().join(', '))
-  await installAssets(missing(), 3)
-  if (missing().length) setTimeout(() => void autoInstall(), 5 * 60_000)
+  const py = refreshPythonStatus()
+  const missingAll = () => listAssets(dataDir()).filter((a) => a.required && !a.installed).map((a) => a.id)
+  const immediate = missingAll().filter((id) => id !== 'f5-jarvis-voice' || py.status === 'ok')
+  if (!immediate.length) return
+  console.log('[setup] auto-installing', immediate.join(', '))
+  await installAssets(immediate, 3)
+  const retryable = missingAll().filter((id) => id !== 'f5-jarvis-voice' || pythonStatus?.status === 'ok')
+  if (retryable.length) setTimeout(() => void autoInstall(), 5 * 60_000)
 }
 
 function wireAssistantEvents() {

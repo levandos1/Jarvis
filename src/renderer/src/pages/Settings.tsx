@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react'
-import { Bot, Plug, Download, Eye, Info, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
+import { Bot, Plug, Download, Eye, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
 import type { Settings, UpdateState } from '@shared/types'
 import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
@@ -122,6 +122,7 @@ export function SettingsPage() {
   const models = useApp((x) => x.models)
   const assets = useApp((x) => x.assets)
   const progress = useApp((x) => x.progress)
+  const python = useApp((x) => x.python)
   const fetchModels = useApp((x) => x.fetchModels)
   const download = useApp((x) => x.downloadAssets)
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
@@ -149,11 +150,17 @@ export function SettingsPage() {
   useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
   useEffect(() => {
     api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
-  }, [])
+  }, [assets])
 
-  const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.installed)
+  const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.id !== 'f5-jarvis-voice' && a.installed)
   const ruVoices = voices.filter((v) => v.id.startsWith('ru_') || v.id.includes('-ru'))
   const enVoices = voices.filter((v) => v.id.startsWith('jarvis'))
+  const hasF5 = extra.some((x) => x.id.startsWith('xtts'))
+  const f5Prog = progress['f5-jarvis-voice']
+  const f5Busy = !!(f5Prog && (f5Prog.phase === 'downloading' || f5Prog.phase === 'extracting' || f5Prog.phase === 'installing'))
+  const f5Pct = f5Prog && f5Prog.total ? Math.min(100, Math.round((f5Prog.received / f5Prog.total) * 100)) : 0
+  const pythonOk = python?.status === 'ok'
+  const pythonFoundText = python?.found.map((c) => `${c.version}${c.arch !== 'x64' ? ` (${c.arch})` : ''}`).join(', ') || ''
   const sttOptions: [Settings['sttModel'], string][] = (
     [
       ['parakeet-en', 'Parakeet'],
@@ -403,7 +410,7 @@ export function SettingsPage() {
             {tab === 'voice' && (
               <>
                 <Group title={t('sg.engine')}>
-                  {extra.some((x) => x.id.startsWith('xtts')) && (
+                  {hasF5 ? (
                     <Row label={t('voice.localEngine')}>
                       <Seg
                         value={s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
@@ -411,9 +418,65 @@ export function SettingsPage() {
                           ['piper', t('settings.engine.piper')],
                           ['clone', t('settings.engine.clone')]
                         ]}
-                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'xtts:jarvis', voiceEn: 'xtts:jarvis' } : { voiceRu: 'ru_RU-denis-medium', voiceEn: 'jarvis-high' })}
+                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' } : { voiceRu: 'ru_RU-jarvis-medium', voiceEn: 'jarvis-high' })}
                       />
                     </Row>
+                  ) : (
+                    <>
+                      <Row
+                        label={t('voice.localEngine')}
+                        hint={
+                          f5Prog?.phase === 'error'
+                            ? f5Prog.error
+                            : f5Busy && f5Prog?.detail
+                              ? f5Prog.detail
+                              : pythonOk && python?.compatible
+                                ? t('python.ok', { v: python.compatible.version })
+                                : t('voice.f5NotInstalled')
+                        }
+                      >
+                        <button
+                          className="btn sm"
+                          disabled={f5Busy}
+                          onClick={() => download(['f5-jarvis-voice'], { allowPythonInstall: !pythonOk })}
+                        >
+                          {f5Busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />}{' '}
+                          {f5Busy ? `${f5Pct}%` : t('voice.installF5')}
+                        </button>
+                      </Row>
+                      {f5Busy && (
+                        <div className="inline-progress">
+                          <div className="inline-progress-head">
+                            <span>{f5Prog?.detail || (f5Prog?.phase === 'installing' ? t('setup.installing') : `${f5Pct}%`)}</span>
+                            <b>{f5Pct}%</b>
+                          </div>
+                          <div className={'bar active' + (f5Pct === 0 ? ' indeterminate' : '')}>
+                            <i style={{ width: `${Math.max(f5Pct, f5Pct === 0 ? 38 : 2)}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {!f5Busy && python && python.status !== 'ok' && (
+                        <div style={{ padding: '0 16px 12px' }}>
+                          <div className="python-card" style={{ margin: 0 }}>
+                            <div className="python-card-head">
+                              <span className="python-card-dot" aria-hidden="true" />
+                              <span>{t('python.title')}</span>
+                            </div>
+                            <p>
+                              {python.status === 'incompatible'
+                                ? t('python.incompatible', { found: pythonFoundText })
+                                : t('python.missing')}{' '}
+                              {t('python.note')}
+                            </p>
+                            <div className="python-card-actions">
+                              <button className="btn primary sm" onClick={() => download(['f5-jarvis-voice'], { allowPythonInstall: true })}>
+                                <Download size={14} /> {t('python.installBtn')}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                   <Row label={t('settings.voiceEnabled')}>
                     <Switch on={s.voiceEnabled} onChange={(v) => patch({ voiceEnabled: v })} />
@@ -478,11 +541,43 @@ export function SettingsPage() {
 
             {tab === 'models' && (
               <Group>
+                {python && (
+                  <div className="asset">
+                    <div>
+                      <div className="nm">
+                        <b style={{ fontWeight: 500 }}>{t('python.runtime')}</b>
+                      </div>
+                      <small>
+                        {pythonOk && python.compatible
+                          ? t('python.ok', { v: python.compatible.version })
+                          : python.status === 'incompatible'
+                            ? t('python.incompatible', { found: pythonFoundText })
+                            : t('python.missing')}
+                      </small>
+                    </div>
+                    {pythonOk && python.compatible ? (
+                      <span className="chip ok">
+                        <Check size={12} /> Python {python.compatible.version}
+                      </span>
+                    ) : (
+                      <button className="btn sm primary" disabled={f5Busy} onClick={() => download(['f5-jarvis-voice'], { allowPythonInstall: true })}>
+                        <Download size={14} /> {t('python.installBtn')}
+                      </button>
+                    )}
+                    {!pythonOk && (
+                      <div style={{ gridColumn: '1 / -1', marginTop: 4 }}>
+                        <small>{t('python.note')}</small>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {assets.map((a) => {
                   const p = progress[a.id]
-                  const active = p && (p.phase === 'downloading' || p.phase === 'extracting')
+                  const active = !!(p && (p.phase === 'downloading' || p.phase === 'extracting' || p.phase === 'installing'))
+                  const pct = p && p.total ? Math.min(100, Math.round((p.received / p.total) * 100)) : 0
+                  const indeterminate = active && (p.phase === 'extracting' || pct === 0)
                   return (
-                    <div className="asset" key={a.id}>
+                    <div className={'asset' + (active ? ' is-active' : p?.phase === 'error' ? ' is-error' : '')} key={a.id}>
                       <div>
                         <div className="nm">
                           <b style={{ fontWeight: 500 }}>{a.name}</b>
@@ -490,21 +585,33 @@ export function SettingsPage() {
                         </div>
                         <small>
                           {a.sizeMB} MB {a.note ? '· ' + a.note : ''}
+                          {active && p?.detail ? ' · ' + p.detail : ''}
                           {p?.phase === 'error' ? ' · ' + p.error : ''}
                         </small>
                       </div>
                       {a.installed ? (
-                        <span className="chip ok">
+                        <span className="chip ok check-pop">
                           <Check size={12} /> {t('settings.installed')}
                         </span>
                       ) : (
-                        <button className="btn sm" disabled={!!active} onClick={() => download([a.id])}>
-                          <Download size={14} /> {active ? (p.phase === 'extracting' ? '…' : Math.round((p.received / (p.total || 1)) * 100) + '%') : t('settings.install')}
+                        <button
+                          className="btn sm"
+                          disabled={active}
+                          onClick={() => download([a.id], a.id === 'f5-jarvis-voice' && !pythonOk ? { allowPythonInstall: true } : undefined)}
+                        >
+                          {active ? <Loader2 size={14} className="spin" /> : <Download size={14} />}{' '}
+                          {active
+                            ? p.phase === 'extracting'
+                              ? t('setup.extracting')
+                              : p.phase === 'installing' && pct === 0
+                                ? t('setup.installing')
+                                : pct + '%'
+                            : t('settings.install')}
                         </button>
                       )}
                       {active && (
-                        <div className="bar">
-                          <i style={{ width: `${Math.round((p.received / (p.total || 1)) * 100)}%` }} />
+                        <div className={'bar active' + (indeterminate ? ' indeterminate' : '')}>
+                          <i style={{ width: `${Math.max(pct, indeterminate ? 38 : 2)}%` }} />
                         </div>
                       )}
                     </div>

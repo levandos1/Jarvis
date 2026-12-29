@@ -7,11 +7,16 @@
 //                       recognisers live there so their memory is freed when idle and decoding never stalls this loop.
 import { parentPort } from 'worker_threads'
 import { looseWakeGate } from '../../shared/textmatch'
+import {
+  ECHO_GUARD_MS,
+  UtteranceEndpointer,
+  VAD_MIN_SILENCE_SEC,
+  WAKE_CAP_MS,
+  type SpeechMode
+} from './endpointing'
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const sherpa = require('sherpa-onnx-node')
-
-type Mode = 'wake' | 'command'
 
 interface InitMsg {
   type: 'init'
@@ -32,7 +37,7 @@ let wakeRec: any = null
 let aliases: string[] = []
 let wakeEnabled = true
 
-let mode: Mode = 'wake'
+let mode: SpeechMode = 'wake'
 let modeTimer: NodeJS.Timeout | null = null
 let ring: Float32Array[] = []
 let ringLen = 0
@@ -45,10 +50,9 @@ let wakeHit = false
 let isSpeaking = false
 let lastPartial = ''
 let ignoreUntil = 0
+let echoMuteUntil = 0
 // energy endpointing: VAD alone never ends an utterance while a movie / music is playing
-let peak = 0
-let quietRun = 0
-let speechChunks = 0
+const endpointer = new UtteranceEndpointer()
 const CHUNK_MS = (512 / SR) * 1000
 
 const send = (m: any, transfer?: any[]) => parentPort!.postMessage(m, transfer as any)
@@ -78,7 +82,7 @@ function init(m: InitMsg) {
     wakeEnabled = m.wakeEnabled
     vad = new sherpa.Vad(
       {
-        sileroVad: { model: m.vad, threshold: 0.45, minSilenceDuration: 0.6, minSpeechDuration: 0.2, windowSize: 512, maxSpeechDuration: 75 },
+        sileroVad: { model: m.vad, threshold: 0.45, minSilenceDuration: VAD_MIN_SILENCE_SEC, minSpeechDuration: 0.2, windowSize: 512, maxSpeechDuration: 75 },
         sampleRate: SR,
         numThreads: 1,
         debug: false
@@ -104,7 +108,7 @@ function init(m: InitMsg) {
   }
 }
 
-function setMode(next: Mode, timeoutMs = 0, silent = false) {
+function setMode(next: SpeechMode, timeoutMs = 0, silent = false) {
   mode = next
   if (modeTimer) clearTimeout(modeTimer)
   modeTimer = null
@@ -128,9 +132,7 @@ function setMode(next: Mode, timeoutMs = 0, silent = false) {
 
 function startUtterance() {
   inSpeech = true
-  peak = 0
-  quietRun = 0
-  speechChunks = 0
+  endpointer.reset()
   wakeHit = false
   lastPartial = ''
   utt = [...ring]
@@ -184,13 +186,33 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
   stream = null
   utt = []
   uttLen = 0
-  send({ type: 'speech', on: false, reason, ms: Math.round((uttLenAtEnd / SR) * 1000), peak: Number(peak.toFixed(3)) })
+  send({ type: 'speech', on: false, reason, ms: Math.round((uttLenAtEnd / SR) * 1000), peak: Number(endpointer.peak.toFixed(3)) })
 
   const commandMode = mode === 'command'
   if (isSpeaking && !commandMode) return
-  if (!commandMode && (!wakeEnabled || samples.length > SR * 12)) return
+  if (!commandMode && (!wakeEnabled || (!gateHit && samples.length > (WAKE_CAP_MS / 1000) * SR))) return
   if (!commandMode && Date.now() < ignoreUntil) return
   send({ type: 'job', samples, commandMode, gateHit, partial }, [samples.buffer])
+}
+
+/** Drop audio captured from Jarvis's own voice so follow-up listening does not transcribe speaker echo. */
+function discardEchoUtterance() {
+  if (inSpeech) {
+    inSpeech = false
+    stream = null
+    utt = []
+    uttLen = 0
+    wakeHit = false
+    lastPartial = ''
+    endpointer.reset()
+    send({ type: 'speech', on: false, reason: 'echo_discard' })
+  }
+  ring = []
+  ringLen = 0
+  frameBuf = new Float32Array(0)
+  try {
+    vad?.reset()
+  } catch {}
 }
 
 /** End the current utterance ourselves (energy / length based) and resync the VAD. */
@@ -212,6 +234,10 @@ let frameBuf = new Float32Array(0)
 
 function onAudio(samples: Float32Array) {
   if (!vad || !wakeRec) return
+  if (!inSpeech && Date.now() < echoMuteUntil) {
+    frameBuf = new Float32Array(0)
+    return
+  }
   // sherpa VAD wants windowSize (512) aligned frames
   const merged = new Float32Array(frameBuf.length + samples.length)
   merged.set(frameBuf, 0)
@@ -231,18 +257,15 @@ function onAudio(samples: Float32Array) {
       feedWake(copy)
       if (uttLen > MAX_UTTERANCE) vad.flush()
       // --- energy endpointing: the speaker is done when their level falls well below their own peak ---
-      const e = rms(copy)
-      peak = Math.max(peak * 0.997, e)
-      speechChunks++
-      const quiet = !detected || (peak > 0.008 && e < Math.max(0.003, peak * 0.2))
-      quietRun = quiet ? quietRun + 1 : 0
-      // Adaptive patience: a short command ends quickly (low latency), while someone dictating a long request is given room
-      // to breathe between clauses. The wake word / short phrases end sooner than free speech.
-      const uttMs = speechChunks * CHUNK_MS
-      const endMs = mode === 'command' ? Math.min(1050, 480 + uttMs * 0.05) : Math.min(750, 550 + uttMs * 0.03)
-      const longEnough = uttMs > 450
-      const cap = mode === 'command' ? 70_000 : 12_000
-      if ((quietRun * CHUNK_MS >= endMs && longEnough) || uttLen > (cap / 1000) * SR) {
+      const ep = endpointer.step({
+        rms: rms(copy),
+        detected,
+        mode,
+        wakeHit,
+        chunkMs: CHUNK_MS,
+        uttDurationMs: (uttLen / SR) * 1000
+      })
+      if (ep.shouldEnd) {
         forceEnd()
         continue
       }
@@ -270,9 +293,19 @@ parentPort!.on('message', (m: any) => {
       if (m.aliases) aliases = m.aliases
       if (typeof m.wakeEnabled === 'boolean') wakeEnabled = m.wakeEnabled
       break
-    case 'speaking':
+    case 'speaking': {
+      const wasSpeaking = isSpeaking
       isSpeaking = !!m.on
-      if (!m.on) ignoreUntil = Date.now() + 250
+      if (!m.on) {
+        ignoreUntil = Date.now() + 250
+        // Discard any speech buffer captured from Jarvis's own voice during a normal response (mode === 'wake')
+        // before follow-up listening opens; never discard during 'command' mode (ack / jarvis_ask barge-in).
+        if (wasSpeaking && mode === 'wake') {
+          discardEchoUtterance()
+          echoMuteUntil = Date.now() + ECHO_GUARD_MS
+        }
+      }
       break
+    }
   }
 })

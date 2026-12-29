@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { api, IPC, levels } from './api'
-import { DEFAULT_SETTINGS, type ThreadState, type AppStatus, type ChatItem, type MemoryItem, type ModelAsset, type ModelInfo, type PermissionRequest, type Routine, type Settings, type SetupProgress } from '@shared/types'
+import { DEFAULT_SETTINGS, type PythonStatus, type ThreadState, type AppStatus, type ChatItem, type MemoryItem, type ModelAsset, type ModelInfo, type PermissionRequest, type Routine, type Settings, type SetupProgress } from '@shared/types'
 import { resolveLocale, translate, type Locale } from './i18n'
 
 export type Page = 'assistant' | 'routines' | 'memory' | 'settings'
@@ -21,6 +21,8 @@ interface AppState {
   models: ModelInfo[]
   assets: ModelAsset[]
   progress: Record<string, SetupProgress>
+  python: PythonStatus | null
+  pythonDismissed: boolean
   setupOpen: boolean
   setPage: (p: Page) => void
   patchSettings: (p: Partial<Settings>) => Promise<void>
@@ -28,8 +30,10 @@ interface AppState {
   loadRoutines: () => Promise<void>
   loadMemory: () => Promise<void>
   loadAssets: () => Promise<void>
+  loadPython: () => Promise<void>
+  dismissPythonPrompt: () => void
   fetchModels: (all: boolean) => Promise<void>
-  downloadAssets: (ids: string[]) => Promise<void>
+  downloadAssets: (ids: string[], opts?: { allowPythonInstall?: boolean }) => Promise<void>
   closeSetup: () => void
   resetChat: () => Promise<void>
 }
@@ -52,6 +56,8 @@ export const useApp = create<AppState>((set, get) => ({
   models: [],
   assets: [],
   progress: {},
+  python: null,
+  pythonDismissed: false,
   setupOpen: false,
   setPage: (page) => set({ page }),
   patchSettings: async (p) => {
@@ -65,9 +71,11 @@ export const useApp = create<AppState>((set, get) => ({
   loadRoutines: async () => set({ routines: (await api.invoke(IPC.routines)) ?? [] }),
   loadMemory: async () => set({ memory: (await api.invoke(IPC.memory)) ?? [] }),
   loadAssets: async () => set({ assets: (await api.invoke(IPC.modelAssets)) ?? [] }),
+  loadPython: async () => set({ python: (await api.invoke('python:check')) ?? null }),
+  dismissPythonPrompt: () => set({ pythonDismissed: true }),
   fetchModels: async (all) => set({ models: (await api.invoke(IPC.models, all)) ?? [] }),
-  downloadAssets: async (ids) => {
-    const res = await api.invoke(IPC.modelDownload, ids)
+  downloadAssets: async (ids, opts) => {
+    const res = await api.invoke(IPC.modelDownload, ids, opts)
     if (res) set({ assets: res })
   },
   closeSetup: () => {
@@ -105,12 +113,13 @@ export async function bootstrap(opts: { chat?: boolean } = {}) {
   api.on(IPC.permissionClose, (id: string) => st.setState((s) => ({ permissions: s.permissions.filter((p) => p.id !== id) })))
   api.on(IPC.modelProgress, (p: SetupProgress) => st.setState((s) => ({ progress: { ...s.progress, [p.id]: p } })))
   api.on('assets:changed', (assets: any) => st.setState({ assets }))
+  api.on('python:changed', (python: PythonStatus) => st.setState({ python }))
   if (opts.chat) {
     api.on(IPC.chat, (item: ChatItem) => st.setState((s) => ({ chat: upsertChat(s.chat, item), partial: item.kind === 'user' ? '' : s.partial })))
     api.on(IPC.chatReset, () => void st.getState().loadChat())
     api.on(IPC.threadsChanged, (t: ThreadState) => st.setState({ threads: t }))
     await st.getState().loadChat()
-    await Promise.all([st.getState().loadRoutines(), st.getState().loadMemory(), st.getState().loadAssets(), st.getState().fetchModels(false)])
+    await Promise.all([st.getState().loadRoutines(), st.getState().loadMemory(), st.getState().loadAssets(), st.getState().loadPython(), st.getState().fetchModels(false)])
     api.on(IPC.routinesChanged, () => void st.getState().loadRoutines())
     api.on(IPC.memoryChanged, () => void st.getState().loadMemory())
     const missing = st.getState().assets.some((a) => a.required && !a.installed)
