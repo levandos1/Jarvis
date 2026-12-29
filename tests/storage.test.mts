@@ -7,13 +7,17 @@ import {
   MIN_MIGRATION_MARGIN_BYTES,
   STORAGE_POINTER_FILE,
   STORAGE_REDIRECT_FILE,
+  normalizeTargetAppDir,
   normalizeTargetDataDir,
   resolveStoragePath,
   rewriteVenvConfig,
+  validateAppMoveTarget,
   validateMigrationTarget,
   writeStoragePointer
 } from '../src/main/storage.ts'
-import { measureDataDirBytes, migrateStorageData } from '../src/main/storage-migrate.ts'
+import { measureDataDirBytes, migrateAppFolder, migrateStorageData } from '../src/main/storage-migrate.ts'
+import { computeBannerProgress } from '../src/shared/progress.ts'
+import type { ModelAsset, SetupProgress } from '../src/shared/types.ts'
 
 test('resolveStoragePath handles dev env, pointers, auto-portable, redirect, and default', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'jarvis-storage-res-'))
@@ -183,4 +187,73 @@ test('migrateStorageData copies data, skips transient caches, writes pointer, an
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('normalizeTargetAppDir and validateAppMoveTarget handle whole-app moves', () => {
+  assert.equal(normalizeTargetAppDir('E:\\'), 'E:\\Jarvis')
+  assert.equal(normalizeTargetAppDir('D:\\Apps'), 'D:\\Apps\\Jarvis')
+  assert.equal(normalizeTargetAppDir('D:\\Jarvis'), 'D:\\Jarvis')
+  assert.deepEqual(validateAppMoveTarget('E:\\Jarvis', 'E:\\Jarvis\\data', 'E:\\Jarvis', 100, 1e12), {
+    ok: false,
+    error: 'TARGET_SAME'
+  })
+  assert.deepEqual(validateAppMoveTarget('E:\\Jarvis', 'E:\\Jarvis\\data', 'E:\\Jarvis\\sub', 100, 1e12), {
+    ok: false,
+    error: 'TARGET_INSIDE_CURRENT'
+  })
+  assert.deepEqual(validateAppMoveTarget('E:\\Jarvis', 'E:\\Jarvis\\data', 'E:\\', 100, 1e12), {
+    ok: false,
+    error: 'CURRENT_INSIDE_TARGET'
+  })
+  assert.deepEqual(validateAppMoveTarget('E:\\Jarvis', 'E:\\Jarvis\\data', 'D:\\Jarvis', 1000, 1e12), { ok: true })
+})
+
+test('migrateAppFolder moves exe, resources, and data into portable Jarvis folder', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'jarvis-app-move-'))
+  try {
+    const oldApp = join(tmp, 'old', 'Jarvis')
+    const oldData = join(oldApp, 'data')
+    const newApp = join(tmp, 'new', 'Jarvis')
+    mkdirSync(join(oldApp, 'resources'), { recursive: true })
+    mkdirSync(join(oldData, 'models'), { recursive: true })
+    mkdirSync(join(oldData, 'Cache'), { recursive: true })
+    writeFileSync(join(oldApp, 'Jarvis.exe'), 'fake-exe', 'utf8')
+    writeFileSync(join(oldApp, 'resources', 'app-update.yml'), 'provider: github\n', 'utf8')
+    writeFileSync(join(oldApp, STORAGE_POINTER_FILE), '{"mode":"portable","dataDir":"data"}', 'utf8')
+    writeFileSync(join(oldData, 'settings.json'), '{"voiceEn":"jarvis-high"}', 'utf8')
+    writeFileSync(join(oldData, 'models', 'test.onnx'), Buffer.alloc(2048, 3))
+    writeFileSync(join(oldData, 'Cache', 'trash.bin'), Buffer.alloc(4096, 1))
+
+    const res = await migrateAppFolder({ appDir: oldApp, oldDataDir: oldData, newAppDir: newApp })
+    assert.equal(res.newAppDir, newApp)
+    assert.equal(res.newDataDir, join(newApp, 'data'))
+    assert.equal(existsSync(join(newApp, 'Jarvis.exe')), true)
+    assert.equal(existsSync(join(newApp, 'resources', 'app-update.yml')), true)
+    assert.equal(existsSync(join(newApp, 'data', 'settings.json')), true)
+    assert.equal(existsSync(join(newApp, 'data', 'models', 'test.onnx')), true)
+    assert.equal(existsSync(join(newApp, 'data', 'Cache')), false)
+    assert.deepEqual(JSON.parse(readFileSync(join(newApp, STORAGE_POINTER_FILE), 'utf8')), {
+      mode: 'portable',
+      dataDir: 'data'
+    })
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('computeBannerProgress matches active asset percent instead of weighted total', () => {
+  const assets: ModelAsset[] = [
+    { id: 'gigaam-ru', name: 'GigaAM v3 Russian', kind: 'stt', sizeMB: 156, required: true, installed: false },
+    { id: 'f5-jarvis-voice', name: 'F5-TTS v2', kind: 'tts', sizeMB: 4500, required: true, installed: false }
+  ]
+  const progress: Record<string, SetupProgress> = {
+    'gigaam-ru': { id: 'gigaam-ru', phase: 'downloading', received: 54, total: 100 }
+  }
+  const bp = computeBannerProgress(assets, progress)
+  assert.ok(bp)
+  assert.equal(bp.activeId, 'gigaam-ru')
+  assert.equal(bp.pct, 54)
+  assert.equal(bp.doneCount, 0)
+  assert.equal(bp.totalCount, 2)
+  assert.equal(computeBannerProgress(assets, {}), null)
 })

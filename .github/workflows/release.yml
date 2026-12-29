@@ -60,12 +60,14 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          Jarvis v1.5.0 — Selectable portable/AppData storage, in-app migration & auto-update readiness (Windows x64).
+          Jarvis v1.6.0 — Dark pixel-tech installer, auto-Jarvis folder, whole-app move, synced progress & uv 0.14 fix (Windows x64).
 
-          - Choose install & data location during setup: default %APPDATA%\Jarvis (with 6-9 GB disk warning) or any custom folder creating a self-contained portable Jarvis directory (`data\`).
-          - Move all Jarvis data, models, Python venv, and caches between folders right from Settings -> Models & storage with progress UI, pyvenv.cfg rewrite, and safe rollback.
-          - NSIS updater preserves `data\` and `jarvis-storage.json` across in-place updates; full uninstall removes everything cleanly.
-          - In-app GitHub auto-updates enabled for packaged builds (works without tokens once the repository is public).
+          - Redesigned NSIS installer & uninstaller in Jarvis dark pixel-tech HUD style (dark titlebar, dark header/sidebar bitmaps, dark controls).
+          - Selecting a disk or folder during install automatically appends `\Jarvis` (portable self-contained folder).
+          - Settings -> Models & storage now moves the ENTIRE Jarvis application folder (exe + resources + data/models/venv) with shortcut and registry updates.
+          - Removed redundant folder picker from the first-run SetupModal.
+          - Fixed download percentage mismatch between the main-screen banner and Settings.
+          - Fixed `uv 0.14+` installation failure (`--system-certs` instead of removed `--native-tls`) and removed misleading "AppData" labels for F5.
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@

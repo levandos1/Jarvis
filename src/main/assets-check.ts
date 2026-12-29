@@ -131,7 +131,7 @@ export const CATALOG: Def[] = [
     kind: 'tts',
     sizeMB: 4500,
     required: true,
-    note: 'Нейросетевой голос Джарвиса (F5-TTS_RUSSIAN v2 + RUAccent, автоустановка в AppData)',
+    note: 'Нейросетевой голос Джарвиса (F5-TTS_RUSSIAN v2 + RUAccent, локальная автоустановка)',
     check: 'f5'
   }
 ]

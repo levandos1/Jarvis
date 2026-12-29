@@ -6,8 +6,8 @@ import { Assistant } from './assistant'
 import { dataDir } from './store'
 import { listAssets, installAsset } from './models'
 import { detectPython } from './python-check'
-import { normalizeTargetDataDir, resolveStoragePath, validateMigrationTarget } from './storage'
-import { getDriveFreeBytes, measureDataDirBytes, migrateStorageData, spawnPostQuitCleanupAndRelaunch } from './storage-migrate'
+import { normalizeTargetAppDir, resolveStoragePath, validateAppMoveTarget } from './storage'
+import { getDriveFreeBytes, measureAppFolderBytes, migrateAppFolder, spawnPostQuitAppMoveFinish } from './storage-migrate'
 import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
@@ -311,28 +311,25 @@ function wireIpc() {
   ipcMain.handle(IPC.modelAssets, () => listAssets(dataDir()))
   ipcMain.handle(IPC.modelDownload, (_e, ids: string[], opts?: { allowPythonInstall?: boolean }) => installAssets(ids, 1, opts))
   ipcMain.handle('python:check', () => refreshPythonStatus())
-  ipcMain.handle('setup:start', () => {
-    void autoInstall()
-    return true
-  })
   ipcMain.handle('storage:info', (): StorageInfo => ({
+    appDir: exeDir,
     dataDir: dataDir(),
     mode: activeStorage.mode,
-    usedBytes: measureDataDirBytes(dataDir()),
-    freeBytes: getDriveFreeBytes(dataDir()),
+    usedBytes: measureAppFolderBytes(exeDir, dataDir()),
+    freeBytes: getDriveFreeBytes(exeDir),
     defaultAppData,
-    exeDir
+    isPackaged: app.isPackaged
   }))
   ipcMain.handle('storage:pick', async (): Promise<StoragePickResult> => {
     const res = await dialog.showOpenDialog(mainWin && !mainWin.isDestroyed() ? mainWin : (undefined as any), {
       properties: ['openDirectory', 'createDirectory'],
-      defaultPath: dataDir()
+      defaultPath: dirname(exeDir)
     })
     if (res.canceled || !res.filePaths.length) return { canceled: true }
-    const targetDir = normalizeTargetDataDir(res.filePaths[0], exeDir)
-    const usedBytes = measureDataDirBytes(dataDir())
+    const targetDir = normalizeTargetAppDir(res.filePaths[0])
+    const usedBytes = measureAppFolderBytes(exeDir, dataDir())
     const freeBytes = getDriveFreeBytes(targetDir)
-    const check = validateMigrationTarget(dataDir(), targetDir, usedBytes, freeBytes)
+    const check = validateAppMoveTarget(exeDir, dataDir(), targetDir, usedBytes, freeBytes)
     return {
       canceled: false,
       targetDir,
@@ -342,23 +339,25 @@ function wireIpc() {
   })
   let movingStorage = false
   ipcMain.handle('storage:move', async (_e, rawTargetDir: string) => {
+    if (!app.isPackaged) throw new Error('PACKAGED_ONLY')
     if (movingStorage) throw new Error('MOVE_IN_PROGRESS')
     movingStorage = true
-    const oldDir = dataDir()
+    const oldDataDir = dataDir()
+    const newAppDir = normalizeTargetAppDir(String(rawTargetDir))
     try {
       await assistant.dispose()
-      const result = await migrateStorageData({
-        oldDir,
-        newDir: String(rawTargetDir),
-        exeDir,
-        defaultUserData: defaultAppData,
+      const result = await migrateAppFolder({
+        appDir: exeDir,
+        oldDataDir,
+        newAppDir,
         onProgress: (p) => broadcast('storage:progress', p)
       })
-      spawnPostQuitCleanupAndRelaunch({
+      spawnPostQuitAppMoveFinish({
         pid: process.pid,
-        oldDir,
-        exePath: app.getPath('exe'),
-        isPackaged: app.isPackaged
+        oldAppDir: exeDir,
+        oldDataDir,
+        newAppDir: result.newAppDir,
+        defaultAppData
       })
       quitting = true
       setTimeout(() => app.quit(), 250)
@@ -604,11 +603,7 @@ app.whenReady().then(async () => {
   registerHotkey()
   applyAutoStart()
   await assistant.init()
-  // On first launch with missing required models, wait for user to confirm/change the storage folder in SetupModal.
-  const hasMissingRequired = listAssets(dataDir()).some((a) => a.required && !a.installed)
-  if (assistant.settings().setupDone || !hasMissingRequired) {
-    void autoInstall()
-  }
+  void autoInstall()
   updater.init(assistant.settings().autoUpdate)
   updater.on('state', (st) => broadcast('update:changed', st))
 })

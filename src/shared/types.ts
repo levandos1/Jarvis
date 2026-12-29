@@ -278,12 +278,13 @@ export interface PythonStatus {
 export type StorageMode = 'appdata' | 'portable' | 'custom'
 
 export interface StorageInfo {
+  appDir: string
   dataDir: string
   mode: StorageMode
   usedBytes: number
   freeBytes: number
   defaultAppData: string
-  exeDir: string
+  isPackaged: boolean
 }
 
 export interface StoragePickResult {

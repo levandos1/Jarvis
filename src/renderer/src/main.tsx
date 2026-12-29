@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertTriangle, Loader2 } from 'lucide-react'
+import { computeBannerProgress, isActiveSetupPhase } from '@shared/progress'
 import './styles.css'
 import { bootstrap, useApp, useT } from './store'
 import { TitleBar, Rail } from './components/Shell'
@@ -53,17 +54,9 @@ function ModelsBanner() {
   const progress = useApp((s) => s.progress)
   const download = useApp((s) => s.downloadAssets)
   const needed = assets.filter((a) => a.required && !a.installed)
-  const isActive = (p?: { phase: string }) => p && (p.phase === 'downloading' || p.phase === 'extracting' || p.phase === 'installing')
-  const active = needed.filter((a) => isActive(progress[a.id]))
-  const failed = needed.filter((a) => progress[a.id]?.phase === 'error')
-  if (active.length) {
-    const totalMB = needed.reduce((n, a) => n + a.sizeMB, 0) || 1
-    const doneMB = needed.reduce((n, a) => {
-      const p = progress[a.id]
-      return n + (p?.phase === 'done' || p?.phase === 'skipped' ? a.sizeMB : p && p.total ? (a.sizeMB * Math.min(p.received, p.total)) / p.total : 0)
-    }, 0)
-    const pct = Math.min(99, Math.round((doneMB / totalMB) * 100))
-    const cur = progress[active[0].id]
+  const bp = computeBannerProgress(assets, progress)
+  const failed = !bp && needed.filter((a) => progress[a.id]?.phase === 'error').length > 0
+  if (bp) {
     return (
       <motion.div
         className="banner is-downloading"
@@ -72,22 +65,22 @@ function ModelsBanner() {
         transition={{ duration: 0.2 }}
       >
         <Loader2 size={14} className="spin" />
-        <span>
-          {t('banner.downloading')}
-          {cur?.detail ? ` · ${cur.detail}` : ''}
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {bp.activeName}
+          {bp.detail ? ` · ${bp.detail}` : ''} ({bp.doneCount}/{bp.totalCount})
         </span>
-        <span className="banner-meta">{pct}%</span>
-        <div className={'bar active' + (pct === 0 ? ' indeterminate' : '')}>
-          <i style={{ width: `${Math.max(pct, pct === 0 ? 38 : 2)}%` }} />
+        <span className="banner-meta">{bp.pct}%</span>
+        <div className={'bar active' + (bp.indeterminate ? ' indeterminate' : '')}>
+          <i style={{ width: `${Math.max(bp.pct, bp.indeterminate ? 38 : 2)}%` }} />
         </div>
       </motion.div>
     )
   }
-  if (failed.length)
+  if (failed)
     return (
       <div className="banner">
         <AlertTriangle size={14} /> {t('banner.failed')}{' '}
-        <button className="btn sm" style={{ marginLeft: 10 }} onClick={() => void download(needed.map((a) => a.id))}>
+        <button className="btn sm" style={{ marginLeft: 10 }} onClick={() => void download(needed.filter((a) => !isActiveSetupPhase(progress[a.id]?.phase)).map((a) => a.id))}>
           {t('setup.retry')}
         </button>
       </div>

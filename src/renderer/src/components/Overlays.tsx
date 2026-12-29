@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { AlertTriangle, CheckCircle2, Download, FolderOpen, Loader2, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Download, Loader2, ShieldCheck } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
 import { Orb } from './Orb'
 import { api, IPC } from '../api'
@@ -65,20 +65,6 @@ export function PermissionStack({ inline }: { inline?: boolean }) {
   )
 }
 
-function fmtBytes(b: number): string {
-  if (!b || b < 0) return '—'
-  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`
-  return `${Math.round(b / 1024 ** 2)} MB`
-}
-
-function storageErrText(err: string | undefined, t: (k: string) => string): string {
-  if (err === 'TARGET_SAME') return t('storage.err.same')
-  if (err === 'TARGET_INSIDE_CURRENT' || err === 'CURRENT_INSIDE_TARGET') return t('storage.err.nested')
-  if (err === 'INSUFFICIENT_SPACE') return t('storage.err.space')
-  if (err === 'TARGET_NOT_WRITABLE') return t('storage.err.write')
-  return err || ''
-}
-
 export function SetupModal() {
   const { t } = useT()
   const assets = useApp((s) => s.assets)
@@ -86,28 +72,22 @@ export function SetupModal() {
   const python = useApp((s) => s.python)
   const pythonDismissed = useApp((s) => s.pythonDismissed)
   const dismissPython = useApp((s) => s.dismissPythonPrompt)
-  const storage = useApp((s) => s.storage)
-  const storageMove = useApp((s) => s.storageMove)
   const settings = useApp((s) => s.settings)
   const patch = useApp((s) => s.patchSettings)
   const download = useApp((s) => s.downloadAssets)
   const close = useApp((s) => s.closeSetup)
   const [key, setKey] = useState(settings.apiKey)
-  const [started, setStarted] = useState(settings.setupDone)
-  const [moveErr, setMoveErr] = useState('')
-  const [moving, setMoving] = useState(false)
 
-  // The main process downloads missing models by itself after first launch confirmation; already installed items are skipped.
+  // The main process downloads missing models by itself at launch; already installed items are skipped.
   const required = assets.filter((a) => a.required)
   const needed = required.filter((a) => !a.installed)
   const isBusyPhase = (phase?: string) => phase === 'downloading' || phase === 'extracting' || phase === 'installing'
   const busy = required.some((a) => isBusyPhase(progress[a.id]?.phase))
   const failed = !busy && needed.some((a) => progress[a.id]?.phase === 'error')
-  const waitingFirstConfirm = !started && !settings.setupDone && needed.length > 0 && !busy
   const f5Installed = assets.some((a) => a.id === 'f5-jarvis-voice' && a.installed)
   const f5Busy = isBusyPhase(progress['f5-jarvis-voice']?.phase)
   const needsPythonOffer = !f5Installed && !f5Busy && !!python && python.status !== 'ok'
-  const showPythonCard = started && needsPythonOffer && !pythonDismissed
+  const showPythonCard = needsPythonOffer && !pythonDismissed
   const doneCount = required.filter((a) => a.installed || progress[a.id]?.phase === 'done' || progress[a.id]?.phase === 'skipped').length
   const totalCount = required.length || 1
   const totalMB = required.reduce((n, a) => n + a.sizeMB, 0) || 1
@@ -119,29 +99,6 @@ export function SetupModal() {
   }, 0)
   const overallPct = Math.min(100, Math.round((doneMB / totalMB) * 100))
   const foundVersions = python?.found.map((c) => `${c.version}${c.arch !== 'x64' ? ` (${c.arch})` : ''}`).join(', ') || ''
-  const lowDisk = !!storage && storage.freeBytes > 0 && storage.freeBytes < 10 * 1024 ** 3
-  const changeFolder = async () => {
-    setMoveErr('')
-    const pick = await api.invoke('storage:pick')
-    if (!pick || pick.canceled) return
-    if (pick.error) {
-      setMoveErr(storageErrText(pick.error, t))
-      return
-    }
-    setMoving(true)
-    try {
-      await api.invoke('storage:move', pick.targetDir)
-    } catch (e: any) {
-      setMoveErr(storageErrText(String(e?.message || e), t))
-      setMoving(false)
-    }
-  }
-  const startInstall = async () => {
-    if (key.trim() !== settings.apiKey) await patch({ apiKey: key.trim() })
-    await patch({ setupDone: true })
-    setStarted(true)
-    await api.invoke('setup:start')
-  }
   const finish = async () => {
     if (key.trim() !== settings.apiKey) await patch({ apiKey: key.trim() })
     close()
@@ -150,39 +107,12 @@ export function SetupModal() {
     <motion.div className="modal-back" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <motion.div className="modal setup" initial={{ y: 30, scale: 0.96, opacity: 0 }} animate={{ y: 0, scale: 1, opacity: 1 }}>
         <div className="hero">
-          <Orb state={busy || moving ? 'thinking' : 'idle'} size={190} accent={settings.accent} variant={settings.orbStyle} />
+          <Orb state={busy ? 'thinking' : 'idle'} size={190} accent={settings.accent} variant={settings.orbStyle} />
         </div>
         <h2 style={{ textAlign: 'center' }}>{t('setup.title')}</h2>
         <p style={{ textAlign: 'center', color: 'var(--muted)', margin: '4px 0 6px' }}>{t('setup.sub')}</p>
         <label className="field-label">{t('setup.apiKey')}</label>
         <input className="input" type="password" placeholder="sk-…" value={key} onChange={(e) => setKey(e.target.value)} />
-        {storage && (
-          <div className="storage-card">
-            <div className="storage-card-head">
-              <small style={{ color: 'var(--muted)', fontFamily: 'var(--mono)' }}>{t('setup.folderHint')}</small>
-              <span className={'chip ' + (storage.mode === 'portable' ? 'ok' : '')}>{t('storage.mode.' + storage.mode)}</span>
-            </div>
-            <div className="storage-path">{storage.dataDir}</div>
-            <div className="storage-meta">
-              <span>{t('storage.free', { v: fmtBytes(storage.freeBytes) })}</span>
-            </div>
-            <div className={lowDisk ? 'storage-warn' : ''} style={lowDisk ? undefined : { fontSize: 12, color: 'var(--muted)' }}>
-              {t('storage.spaceWarn')}
-            </div>
-            {moving && storageMove && (
-              <div className={'bar active' + (storageMove.totalBytes <= 0 ? ' indeterminate' : '')}>
-                <i style={{ width: `${storageMove.totalBytes > 0 ? Math.min(100, Math.round((storageMove.copiedBytes / storageMove.totalBytes) * 100)) : 38}%` }} />
-              </div>
-            )}
-            {moveErr && <div className="asset-status bad">{t('storage.moveError', { err: moveErr })}</div>}
-            <div className="storage-actions">
-              <button className="btn sm" disabled={busy || moving} onClick={() => void changeFolder()}>
-                {moving ? <Loader2 size={14} className="spin" /> : <FolderOpen size={14} />}
-                {moving ? t('storage.moving') : t('storage.changeFolder')}
-              </button>
-            </div>
-          </div>
-        )}
         {required.length > 0 && (
           <>
             <div className="setup-overall">
@@ -292,15 +222,9 @@ export function SetupModal() {
               <Download size={16} /> {t('setup.retry')}
             </button>
           )}
-          {waitingFirstConfirm ? (
-            <button className="btn primary" disabled={moving} onClick={() => void startInstall()}>
-              <Download size={16} /> {t('setup.startInstall')}
-            </button>
-          ) : (
-            <button className="btn primary" onClick={finish}>
-              {needed.length && !failed ? t('setup.background') : t('setup.continue')}
-            </button>
-          )}
+          <button className="btn primary" onClick={finish}>
+            {needed.length && !failed ? t('setup.background') : t('setup.continue')}
+          </button>
         </div>
       </motion.div>
     </motion.div>

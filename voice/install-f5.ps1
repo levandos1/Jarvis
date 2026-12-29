@@ -221,6 +221,34 @@ if (-not $uv) {
 }
 Write-Host "Using uv: $uv"
 
+# uv >= 0.14 replaced --native-tls with --system-certs; detect the supported flag dynamically.
+$uvHelp = (& $uv --help 2>&1) -join "`n"
+$uvTlsArgs = @()
+if ($uvHelp -match '--system-certs') {
+  $uvTlsArgs = @('--system-certs')
+} elseif ($uvHelp -match '--native-tls') {
+  $uvTlsArgs = @('--native-tls')
+}
+
+function Invoke-Uv([string[]]$UvArgs, [string]$Label) {
+  $all = @($uvTlsArgs + $UvArgs)
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $output = & $uv @all 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
+  if ($output) {
+    $output | ForEach-Object { Write-Host $_ }
+  }
+  if ($code -ne 0) {
+    $tail = ($output | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
+    throw "$Label failed (exit $code)$([string]::Concat($(if ($tail) { ': ' + $tail } else { '' })))"
+  }
+}
+
 # 5. Create Python 3.11 venv if missing (reuse existing compatible Python when available)
 $py = Join-Path $venv 'Scripts\python.exe'
 $venvReady = $false
@@ -236,20 +264,17 @@ if (Test-Path -LiteralPath $py -PathType Leaf) {
 if (-not $venvReady) {
   if ($PythonPath -and (Test-CompatiblePython $PythonPath)) {
     Emit-Stage 46 'Создаю окружение на базе найденного Python...'
-    & $uv venv --native-tls --no-python-downloads --python $PythonPath $venv
-    if ($LASTEXITCODE -ne 0) { throw "uv venv failed with exit code $LASTEXITCODE" }
+    Invoke-Uv @('venv', '--no-python-downloads', '--python', $PythonPath, $venv) 'uv venv'
   } else {
     $sysPy = Find-CompatibleSystemPython
     if ($sysPy) {
       Emit-Stage 46 'Создаю окружение на базе системного Python...'
-      & $uv venv --native-tls --no-python-downloads --python $sysPy $venv
-      if ($LASTEXITCODE -ne 0) { throw "uv venv failed with exit code $LASTEXITCODE" }
+      Invoke-Uv @('venv', '--no-python-downloads', '--python', $sysPy, $venv) 'uv venv'
     } elseif ($NoPythonDownload -and -not $AllowPythonDownload) {
       throw 'COMPATIBLE_PYTHON_REQUIRED: Python 3.10-3.12 (x64) is required.'
     } else {
       Emit-Stage 44 'Устанавливаю изолированный Python 3.11 в папку Jarvis...'
-      & $uv venv --native-tls --managed-python --python 3.11 $venv
-      if ($LASTEXITCODE -ne 0) { throw "uv venv failed with exit code $LASTEXITCODE" }
+      Invoke-Uv @('venv', '--managed-python', '--python', '3.11', $venv) 'uv venv'
     }
   }
 }
@@ -291,8 +316,7 @@ if (-not $hasTorch) {
     'cu124' { $torchPkgs = @('torch==2.6.0', 'torchaudio==2.6.0'); $indexUrl = 'https://download.pytorch.org/whl/cu124' }
     'cpu'   { $torchPkgs = @('torch==2.7.1', 'torchaudio==2.7.1'); $indexUrl = 'https://download.pytorch.org/whl/cpu' }
   }
-  & $uv pip install --native-tls --python $py @torchPkgs --index-url $indexUrl
-  if ($LASTEXITCODE -ne 0) { throw "PyTorch install failed with exit code $LASTEXITCODE" }
+  Invoke-Uv (@('pip', 'install', '--python', $py) + $torchPkgs + @('--index-url', $indexUrl)) 'PyTorch install'
   $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)"
   if ($LASTEXITCODE -ne 0 -or $out.Count -lt 2) { throw "Failed to verify installed PyTorch" }
   $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")
@@ -326,8 +350,7 @@ if ($depsReady) {
       'librosa',
       'onnxruntime'
     )
-    & $uv pip install --native-tls --python $py --no-upgrade -c $constraintFile @deps
-    if ($LASTEXITCODE -ne 0) { throw "F5 dependency install failed with exit code $LASTEXITCODE" }
+    Invoke-Uv (@('pip', 'install', '--python', $py, '--no-upgrade', '-c', $constraintFile) + $deps) 'F5 dependency install'
   } finally {
     if (Test-Path -LiteralPath $constraintFile) { Remove-Item -LiteralPath $constraintFile -Force }
   }

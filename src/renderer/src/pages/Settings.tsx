@@ -552,11 +552,16 @@ export function SettingsPage() {
                   <Group title={t('storage.title')} hint={t('storage.hint')}>
                     <div style={{ padding: '12px 16px' }}>
                       <div className="storage-card-head" style={{ marginBottom: 6 }}>
-                        <span className="storage-path">{storage.dataDir}</span>
+                        <span className="storage-path">{storage.appDir}</span>
                         <span className={'chip ' + (storage.mode === 'portable' ? 'ok' : '')}>
                           {t('storage.mode.' + storage.mode)}
                         </span>
                       </div>
+                      {storage.mode !== 'portable' && (
+                        <div className="storage-path" style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>
+                          data: {storage.dataDir}
+                        </div>
+                      )}
                       <div className="storage-meta" style={{ marginBottom: 10 }}>
                         <span>{t('storage.used', { v: storage.usedBytes >= 1024 ** 3 ? `${(storage.usedBytes / 1024 ** 3).toFixed(2)} GB` : `${Math.round(storage.usedBytes / 1024 ** 2)} MB` })}</span>
                         <span>{t('storage.free', { v: storage.freeBytes >= 1024 ** 3 ? `${(storage.freeBytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(Math.max(0, storage.freeBytes) / 1024 ** 2)} MB` })}</span>
@@ -613,12 +618,13 @@ export function SettingsPage() {
                       )}
                       {moveErr && <div className="asset-status bad" style={{ marginBottom: 8 }}>{t('storage.moveError', { err: moveErr })}</div>}
                       <div className="storage-actions">
-                        <button className="btn sm" onClick={() => void api.invoke(IPC.openPath, storage.dataDir)}>
+                        <button className="btn sm" onClick={() => void api.invoke(IPC.openPath, storage.appDir)}>
                           <FolderOpen size={14} /> {t('storage.openFolder')}
                         </button>
                         <button
                           className="btn sm"
-                          disabled={movingStorage}
+                          disabled={movingStorage || !storage.isPackaged}
+                          title={!storage.isPackaged ? t('storage.packagedOnly') : undefined}
                           onClick={async () => {
                             setMoveErr('')
                             const pick = await api.invoke('storage:pick')

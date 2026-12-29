@@ -106,6 +106,36 @@ export function resolveStoragePath(opts: {
   return { dataDir: normPath(opts.defaultUserData), mode: 'appdata' }
 }
 
+export function normalizeTargetAppDir(pickedDir: string): string {
+  const picked = normPath(pickedDir)
+  if (basename(picked).toLowerCase() === 'jarvis') {
+    return picked
+  }
+  return join(picked, 'Jarvis')
+}
+
+export function validateAppMoveTarget(
+  currentAppDir: string,
+  currentDataDir: string,
+  targetAppDir: string,
+  requiredBytes: number,
+  freeBytes: number
+): { ok: true } | { ok: false; error: string } {
+  if (!targetAppDir?.trim()) return { ok: false, error: 'TARGET_EMPTY' }
+  if (samePath(currentAppDir, targetAppDir) || samePath(currentDataDir, targetAppDir)) {
+    return { ok: false, error: 'TARGET_SAME' }
+  }
+  if (isSubPath(currentAppDir, targetAppDir) || isSubPath(currentDataDir, targetAppDir)) {
+    return { ok: false, error: 'TARGET_INSIDE_CURRENT' }
+  }
+  if (isSubPath(targetAppDir, currentAppDir) || isSubPath(targetAppDir, currentDataDir)) {
+    return { ok: false, error: 'CURRENT_INSIDE_TARGET' }
+  }
+  const needed = Math.ceil(Math.max(0, requiredBytes) * 1.15) + MIN_MIGRATION_MARGIN_BYTES
+  if (freeBytes >= 0 && freeBytes < needed) return { ok: false, error: 'INSUFFICIENT_SPACE' }
+  return { ok: true }
+}
+
 export function normalizeTargetDataDir(pickedDir: string, exeDir: string): string {
   const picked = normPath(pickedDir)
   const exe = normPath(exeDir)
