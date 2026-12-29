@@ -4,7 +4,12 @@ import { join, dirname } from 'path'
 import { EventEmitter } from 'events'
 import { DEFAULT_SETTINGS, type MemoryItem, type Routine, type Settings, type Thread, type ThreadState } from '../shared/types'
 
-export const dataDir = () => app.getPath('userData')
+let storageDirOverride = ''
+export function setDataDir(dir: string) {
+  storageDirOverride = dir
+}
+export const configDir = () => app.getPath('userData')
+export const dataDir = () => storageDirOverride || app.getPath('userData')
 
 function readJson<T>(file: string, fallback: T): T {
   try {
@@ -39,7 +44,7 @@ class JsonStore<T> extends EventEmitter {
 
 export class SettingsStore extends JsonStore<Settings> {
   constructor() {
-    super(join(dataDir(), 'settings.json'), { ...DEFAULT_SETTINGS })
+    super(join(configDir(), 'settings.json'), { ...DEFAULT_SETTINGS })
     this.data = { ...DEFAULT_SETTINGS, ...this.data }
     const legacyRuVoices = new Set([
       'ru_RU-denis-medium',
@@ -67,7 +72,7 @@ export class SettingsStore extends JsonStore<Settings> {
 
 export class MemoryStore extends JsonStore<MemoryItem[]> {
   constructor() {
-    super(join(dataDir(), 'memory.json'), [])
+    super(join(configDir(), 'memory.json'), [])
   }
   list() {
     return [...this.data].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt)
@@ -120,7 +125,7 @@ export class MemoryStore extends JsonStore<MemoryItem[]> {
 
 export class RoutineStore extends JsonStore<Routine[]> {
   constructor() {
-    super(join(dataDir(), 'routines.json'), [])
+    super(join(configDir(), 'routines.json'), [])
   }
   list() {
     return this.data
@@ -153,7 +158,7 @@ export class RoutineStore extends JsonStore<Routine[]> {
 
 export class ThreadStore extends JsonStore<ThreadState> {
   constructor() {
-    super(join(dataDir(), 'threads.json'), { threads: [], currentId: '' })
+    super(join(configDir(), 'threads.json'), { threads: [], currentId: '' })
   }
   state(): ThreadState {
     return { threads: [...this.data.threads].sort((a, b) => b.updatedAt - a.updatedAt), currentId: this.data.currentId }

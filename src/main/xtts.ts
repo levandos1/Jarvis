@@ -5,6 +5,7 @@ import { createServer } from 'net'
 import { app } from 'electron'
 import { EventEmitter } from 'events'
 import { dataDir } from './store'
+import { logDir } from './log'
 
 export type CloneState = 'off' | 'starting' | 'ready' | 'error'
 
@@ -148,7 +149,7 @@ export class XttsSidecar extends EventEmitter {
     })
     this.proc = proc
     let log = ''
-    const logFile = join(dataDir(), 'clone.log')
+    const logFile = join(logDir(), 'clone.log')
     try {
       writeFileSync(logFile, `# ${new Date().toISOString()} ${p.python} ${p.script} --refs ${p.refs} --port ${this.port}\n`)
     } catch {}

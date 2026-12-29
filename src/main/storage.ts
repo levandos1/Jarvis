@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, dirname, join, relative, resolve } from 'path'
 import type { StorageMode } from '../shared/types'
 
 export const STORAGE_POINTER_FILE = 'jarvis-storage.json'
 export const STORAGE_REDIRECT_FILE = 'storage-redirect.json'
+export const CONFIG_ITEMS = ['settings.json', 'memory.json', 'routines.json', 'threads.json', 'session.json', 'opencode'] as const
+export const HEAVY_DATA_DIRS = ['models', 'clone'] as const
 export const RECOMMENDED_FREE_BYTES = 9 * 1024 * 1024 * 1024
 export const MIN_MIGRATION_MARGIN_BYTES = 200 * 1024 * 1024
 
@@ -60,6 +62,36 @@ function isDir(p: string): boolean {
   } catch {
     return false
   }
+}
+
+export function resolveConfigDir(opts: {
+  defaultAppData: string
+  isPackaged: boolean
+  envUserData?: string
+}): string {
+  if (!opts.isPackaged && opts.envUserData?.trim()) {
+    return normPath(opts.envUserData.trim())
+  }
+  return normPath(opts.defaultAppData)
+}
+
+export function migratePortableConfigsToAppData(portableDataDir: string, targetConfigDir: string): string[] {
+  if (samePath(portableDataDir, targetConfigDir) || !existsSync(portableDataDir)) return []
+  mkdirSync(targetConfigDir, { recursive: true })
+  const migrated: string[] = []
+  for (const name of CONFIG_ITEMS) {
+    const src = join(portableDataDir, name)
+    const dst = join(targetConfigDir, name)
+    if (!existsSync(src) || existsSync(dst)) continue
+    try {
+      cpSync(src, dst, { recursive: true })
+      if (existsSync(dst)) {
+        rmSync(src, { recursive: true, force: true })
+        migrated.push(name)
+      }
+    } catch {}
+  }
+  return migrated
 }
 
 export function resolveStoragePath(opts: {
@@ -119,7 +151,8 @@ export function validateAppMoveTarget(
   currentDataDir: string,
   targetAppDir: string,
   requiredBytes: number,
-  freeBytes: number
+  freeBytes: number,
+  configDir?: string
 ): { ok: true } | { ok: false; error: string } {
   if (!targetAppDir?.trim()) return { ok: false, error: 'TARGET_EMPTY' }
   if (samePath(currentAppDir, targetAppDir) || samePath(currentDataDir, targetAppDir)) {
@@ -130,6 +163,12 @@ export function validateAppMoveTarget(
   }
   if (isSubPath(targetAppDir, currentAppDir) || isSubPath(targetAppDir, currentDataDir)) {
     return { ok: false, error: 'CURRENT_INSIDE_TARGET' }
+  }
+  if (
+    configDir &&
+    (samePath(configDir, targetAppDir) || isSubPath(configDir, targetAppDir) || isSubPath(targetAppDir, configDir))
+  ) {
+    return { ok: false, error: 'TARGET_INSIDE_CURRENT' }
   }
   const needed = Math.ceil(Math.max(0, requiredBytes) * 1.15) + MIN_MIGRATION_MARGIN_BYTES
   if (freeBytes >= 0 && freeBytes < needed) return { ok: false, error: 'INSUFFICIENT_SPACE' }

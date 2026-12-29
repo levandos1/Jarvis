@@ -280,6 +280,7 @@ export type StorageMode = 'appdata' | 'portable' | 'custom'
 export interface StorageInfo {
   appDir: string
   dataDir: string
+  configDir?: string
   mode: StorageMode
   usedBytes: number
   freeBytes: number

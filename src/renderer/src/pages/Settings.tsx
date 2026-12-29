@@ -562,6 +562,11 @@ export function SettingsPage() {
                           data: {storage.dataDir}
                         </div>
                       )}
+                      {storage.configDir && (
+                        <div className="storage-path" style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>
+                          {t('storage.configDir', { path: storage.configDir })}
+                        </div>
+                      )}
                       <div className="storage-meta" style={{ marginBottom: 10 }}>
                         <span>{t('storage.used', { v: storage.usedBytes >= 1024 ** 3 ? `${(storage.usedBytes / 1024 ** 3).toFixed(2)} GB` : `${Math.round(storage.usedBytes / 1024 ** 2)} MB` })}</span>
                         <span>{t('storage.free', { v: storage.freeBytes >= 1024 ** 3 ? `${(storage.freeBytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(Math.max(0, storage.freeBytes) / 1024 ** 2)} MB` })}</span>
@@ -807,6 +812,7 @@ export function SettingsPage() {
                       Model: {info.model} · main process {info.mainRssMB} MB
                     </div>
                     <div style={{ wordBreak: 'break-all' }}>Data: {info.dataDir}</div>
+                    {info.configDir && <div style={{ wordBreak: 'break-all' }}>Configs: {info.configDir}</div>}
                   </div>
                 )}
                 <div style={{ display: 'flex', gap: 10, padding: '4px 18px 16px', flexWrap: 'wrap' }}>

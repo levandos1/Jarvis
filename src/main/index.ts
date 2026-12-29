@@ -3,31 +3,42 @@ import { dirname, join } from 'path'
 import { existsSync } from 'fs'
 import { IPC, type PythonStatus, type Settings, type SetupProgress, type StorageInfo, type StoragePickResult } from '../shared/types'
 import { Assistant } from './assistant'
-import { dataDir } from './store'
+import { configDir, dataDir, setDataDir } from './store'
 import { listAssets, installAsset } from './models'
 import { detectPython } from './python-check'
-import { normalizeTargetAppDir, resolveStoragePath, validateAppMoveTarget } from './storage'
+import { migratePortableConfigsToAppData, normalizeTargetAppDir, resolveConfigDir, resolveStoragePath, validateAppMoveTarget } from './storage'
 import { getDriveFreeBytes, measureAppFolderBytes, migrateAppFolder, spawnPostQuitAppMoveFinish } from './storage-migrate'
 import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
 
-// Resolve storage location (portable/custom/appdata) BEFORE single-instance lock, logging, and store initialization.
+// Configs, memory, routines, chats, opencode sessions, and logs always live in AppData so updates/reinstalls keep them.
+// Heavy models and F5 runtime live in activeStorage.dataDir (portable folder next to Jarvis.exe when chosen).
 const defaultAppData = join(app.getPath('appData'), 'Jarvis')
 const exeDir = app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath()
+const activeConfigDir = resolveConfigDir({
+  defaultAppData,
+  isPackaged: app.isPackaged,
+  envUserData: process.env.JARVIS_USERDATA
+})
 const activeStorage = resolveStoragePath({
   exeDir,
   defaultUserData: defaultAppData,
   isPackaged: app.isPackaged,
   envUserData: process.env.JARVIS_USERDATA
 })
-app.setPath('userData', activeStorage.dataDir)
+app.setPath('userData', activeConfigDir)
+setDataDir(activeStorage.dataDir)
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
 }
+const migratedConfigs = migratePortableConfigsToAppData(activeStorage.dataDir, activeConfigDir)
 app.setName('Jarvis')
 initLogging()
+if (migratedConfigs.length) {
+  console.log(`[storage] migrated configs to AppData: ${migratedConfigs.join(', ')}`)
+}
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.commandLine.appendSwitch('js-flags', '--expose-gc') // lets the speech worker hand model memory back when idle
 // memory: network and audio services run inside the main process instead of two extra processes.
@@ -314,8 +325,9 @@ function wireIpc() {
   ipcMain.handle('storage:info', (): StorageInfo => ({
     appDir: exeDir,
     dataDir: dataDir(),
+    configDir: configDir(),
     mode: activeStorage.mode,
-    usedBytes: measureAppFolderBytes(exeDir, dataDir()),
+    usedBytes: measureAppFolderBytes(exeDir, dataDir(), configDir()),
     freeBytes: getDriveFreeBytes(exeDir),
     defaultAppData,
     isPackaged: app.isPackaged
@@ -327,9 +339,9 @@ function wireIpc() {
     })
     if (res.canceled || !res.filePaths.length) return { canceled: true }
     const targetDir = normalizeTargetAppDir(res.filePaths[0])
-    const usedBytes = measureAppFolderBytes(exeDir, dataDir())
+    const usedBytes = measureAppFolderBytes(exeDir, dataDir(), configDir())
     const freeBytes = getDriveFreeBytes(targetDir)
-    const check = validateAppMoveTarget(exeDir, dataDir(), targetDir, usedBytes, freeBytes)
+    const check = validateAppMoveTarget(exeDir, dataDir(), targetDir, usedBytes, freeBytes, configDir())
     return {
       canceled: false,
       targetDir,
@@ -350,6 +362,7 @@ function wireIpc() {
         appDir: exeDir,
         oldDataDir,
         newAppDir,
+        configDir: configDir(),
         onProgress: (p) => broadcast('storage:progress', p)
       })
       spawnPostQuitAppMoveFinish({
@@ -423,6 +436,7 @@ function wireIpc() {
       chrome: process.versions.chrome,
       platform: `${process.platform} ${process.arch}`,
       dataDir: dataDir(),
+      configDir: configDir(),
       logDir: logDir(),
       status: st,
       model: assistant.settings().model,

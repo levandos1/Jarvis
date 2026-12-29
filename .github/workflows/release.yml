@@ -60,14 +60,12 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          Jarvis v1.6.0 — Dark pixel-tech installer, auto-Jarvis folder, whole-app move, synced progress & uv 0.14 fix (Windows x64).
+          Jarvis v1.7.0 — White NSIS wizard, opt-in uninstall config removal & AppData config/memory storage (Windows x64).
 
-          - Redesigned NSIS installer & uninstaller in Jarvis dark pixel-tech HUD style (dark titlebar, dark header/sidebar bitmaps, dark controls).
-          - Selecting a disk or folder during install automatically appends `\Jarvis` (portable self-contained folder).
-          - Settings -> Models & storage now moves the ENTIRE Jarvis application folder (exe + resources + data/models/venv) with shortcut and registry updates.
-          - Removed redundant folder picker from the first-run SetupModal.
-          - Fixed download percentage mismatch between the main-screen banner and Settings.
-          - Fixed `uv 0.14+` installation failure (`--system-certs` instead of removed `--native-tls`) and removed misleading "AppData" labels for F5.
+          - Restored standard white NSIS installer/uninstaller wizard background and white-header artwork (auto-append `\Jarvis` preserved).
+          - Added an uninstaller options page with checkbox "Delete all configs and memory (AppData\Jarvis)" — always unchecked by default.
+          - Configs, memory, routines, chat threads, OpenCode sessions/auth, and logs now always live in `%APPDATA%\Jarvis` so updates and reinstalls preserve them.
+          - Existing portable `data/` configs automatically migrate once to `%APPDATA%\Jarvis`, while heavy models and the F5 runtime stay inside the chosen app folder.
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@

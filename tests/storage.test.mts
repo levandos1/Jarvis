@@ -7,15 +7,17 @@ import {
   MIN_MIGRATION_MARGIN_BYTES,
   STORAGE_POINTER_FILE,
   STORAGE_REDIRECT_FILE,
+  migratePortableConfigsToAppData,
   normalizeTargetAppDir,
   normalizeTargetDataDir,
+  resolveConfigDir,
   resolveStoragePath,
   rewriteVenvConfig,
   validateAppMoveTarget,
   validateMigrationTarget,
   writeStoragePointer
 } from '../src/main/storage.ts'
-import { measureDataDirBytes, migrateAppFolder, migrateStorageData } from '../src/main/storage-migrate.ts'
+import { measureAppFolderBytes, measureDataDirBytes, migrateAppFolder, migrateStorageData } from '../src/main/storage-migrate.ts'
 import { computeBannerProgress } from '../src/shared/progress.ts'
 import type { ModelAsset, SetupProgress } from '../src/shared/types.ts'
 
@@ -229,13 +231,106 @@ test('migrateAppFolder moves exe, resources, and data into portable Jarvis folde
     assert.equal(res.newDataDir, join(newApp, 'data'))
     assert.equal(existsSync(join(newApp, 'Jarvis.exe')), true)
     assert.equal(existsSync(join(newApp, 'resources', 'app-update.yml')), true)
-    assert.equal(existsSync(join(newApp, 'data', 'settings.json')), true)
+    assert.equal(existsSync(join(newApp, 'data', 'settings.json')), false, 'configs stay in AppData')
     assert.equal(existsSync(join(newApp, 'data', 'models', 'test.onnx')), true)
     assert.equal(existsSync(join(newApp, 'data', 'Cache')), false)
     assert.deepEqual(JSON.parse(readFileSync(join(newApp, STORAGE_POINTER_FILE), 'utf8')), {
       mode: 'portable',
       dataDir: 'data'
     })
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('resolveConfigDir always uses defaultAppData when packaged and honors env in dev', () => {
+  assert.equal(
+    resolveConfigDir({ defaultAppData: 'C:\\Users\\Test\\AppData\\Roaming\\Jarvis', isPackaged: true, envUserData: 'E:\\dev' }),
+    'C:\\Users\\Test\\AppData\\Roaming\\Jarvis'
+  )
+  assert.equal(
+    resolveConfigDir({ defaultAppData: 'C:\\Users\\Test\\AppData\\Roaming\\Jarvis', isPackaged: false, envUserData: 'E:\\dev' }),
+    'E:\\dev'
+  )
+  assert.equal(
+    resolveConfigDir({ defaultAppData: 'C:\\Users\\Test\\AppData\\Roaming\\Jarvis', isPackaged: false }),
+    'C:\\Users\\Test\\AppData\\Roaming\\Jarvis'
+  )
+})
+
+test('migratePortableConfigsToAppData moves configs without overwriting existing AppData or touching models', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'jarvis-cfg-migrate-'))
+  try {
+    const portable = join(tmp, 'portable-data')
+    const appData = join(tmp, 'appdata-jarvis')
+    mkdirSync(join(portable, 'opencode', 'data'), { recursive: true })
+    mkdirSync(join(portable, 'models'), { recursive: true })
+    mkdirSync(join(portable, 'clone'), { recursive: true })
+    mkdirSync(appData, { recursive: true })
+    writeFileSync(join(portable, 'settings.json'), '{"theme":"light"}', 'utf8')
+    writeFileSync(join(portable, 'memory.json'), '[{"id":"1","text":"old"}]', 'utf8')
+    writeFileSync(join(portable, 'routines.json'), '[]', 'utf8')
+    writeFileSync(join(portable, 'threads.json'), '{"threads":[],"currentId":""}', 'utf8')
+    writeFileSync(join(portable, 'opencode', 'data', 'db.json'), '{"ok":true}', 'utf8')
+    writeFileSync(join(portable, 'models', 'vad.onnx'), 'vad-data', 'utf8')
+    writeFileSync(join(portable, 'clone', 'model.safetensors'), 'f5-data', 'utf8')
+
+    // Pre-existing AppData memory.json must NOT be overwritten
+    writeFileSync(join(appData, 'memory.json'), '[{"id":"2","text":"keep-me"}]', 'utf8')
+
+    // No-op when source === target
+    assert.deepEqual(migratePortableConfigsToAppData(appData, appData), [])
+
+    const moved = migratePortableConfigsToAppData(portable, appData)
+    assert.deepEqual(moved.sort(), ['opencode', 'routines.json', 'settings.json', 'threads.json'])
+    assert.equal(readFileSync(join(appData, 'settings.json'), 'utf8'), '{"theme":"light"}')
+    assert.equal(readFileSync(join(appData, 'memory.json'), 'utf8'), '[{"id":"2","text":"keep-me"}]')
+    assert.equal(existsSync(join(appData, 'opencode', 'data', 'db.json')), true)
+    assert.equal(existsSync(join(portable, 'settings.json')), false)
+    assert.equal(existsSync(join(portable, 'opencode')), false)
+    assert.equal(existsSync(join(portable, 'memory.json')), true, 'skipped conflict stays untouched')
+    assert.equal(existsSync(join(portable, 'models', 'vad.onnx')), true, 'heavy models stay in portable')
+    assert.equal(existsSync(join(portable, 'clone', 'model.safetensors')), true, 'F5 runtime stays in portable')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('migrateAppFolder and measureAppFolderBytes keep only heavy dirs when oldDataDir === configDir', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'jarvis-split-move-'))
+  try {
+    const oldApp = join(tmp, 'old-app', 'Jarvis')
+    const appData = join(tmp, 'appdata', 'Jarvis')
+    const newApp = join(tmp, 'new-app', 'Jarvis')
+    mkdirSync(oldApp, { recursive: true })
+    mkdirSync(join(appData, 'models'), { recursive: true })
+    mkdirSync(join(appData, 'clone'), { recursive: true })
+    mkdirSync(join(appData, 'opencode'), { recursive: true })
+    writeFileSync(join(oldApp, 'Jarvis.exe'), Buffer.alloc(1024, 1))
+    writeFileSync(join(appData, 'models', 'm.onnx'), Buffer.alloc(2048, 2))
+    writeFileSync(join(appData, 'clone', 'c.bin'), Buffer.alloc(512, 3))
+    writeFileSync(join(appData, 'settings.json'), Buffer.alloc(4096, 4))
+    writeFileSync(join(appData, 'memory.json'), '[]', 'utf8')
+    writeFileSync(join(appData, 'opencode', 'auth.json'), Buffer.alloc(4096, 5))
+
+    const measured = measureAppFolderBytes(oldApp, appData, appData)
+    assert.equal(measured, 1024 + 2048 + 512)
+
+    assert.deepEqual(validateAppMoveTarget(oldApp, appData, appData, 100, 1e12, appData), {
+      ok: false,
+      error: 'TARGET_SAME'
+    })
+    assert.deepEqual(validateAppMoveTarget(oldApp, appData, join(appData, 'nested'), 100, 1e12, appData), {
+      ok: false,
+      error: 'TARGET_INSIDE_CURRENT'
+    })
+
+    const res = await migrateAppFolder({ appDir: oldApp, oldDataDir: appData, newAppDir: newApp, configDir: appData })
+    assert.equal(existsSync(join(res.newDataDir, 'models', 'm.onnx')), true)
+    assert.equal(existsSync(join(res.newDataDir, 'clone', 'c.bin')), true)
+    assert.equal(existsSync(join(res.newDataDir, 'settings.json')), false)
+    assert.equal(existsSync(join(res.newDataDir, 'memory.json')), false)
+    assert.equal(existsSync(join(res.newDataDir, 'opencode')), false)
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

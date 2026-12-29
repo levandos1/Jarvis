@@ -7,7 +7,7 @@ import { app } from 'electron'
 import type { ChatItem, ConnectorConfig, ConnectorStatus, ModelInfo, PermissionRequest, ProviderInfo, Settings, ToolEvent } from '../shared/types'
 import { splitCommand } from '../shared/connectors'
 import { JARVIS_PROMPT } from './agent-prompt'
-import { dataDir, ThreadStore } from './store'
+import { configDir, ThreadStore } from './store'
 
 const FREE_DEFAULTS: ModelInfo[] = [
   { id: 'opencode/glm-5.3-flash-free', name: 'GLM 5.3 Flash (free)', free: true, vision: true, provider: 'opencode' },
@@ -210,7 +210,7 @@ export class Opencode extends EventEmitter {
     try {
       const port = await freePort()
       this.base = `http://127.0.0.1:${port}`
-      const root = join(dataDir(), 'opencode')
+      const root = join(configDir(), 'opencode')
       for (const d of ['data', 'config', 'state', 'cache']) mkdirSync(join(root, d), { recursive: true })
       // the old Open Computer Use skill is replaced by Jarvis' native window tools
       rmSync(join(root, 'config', 'opencode', 'skills', 'open-computer-use'), { recursive: true, force: true })
@@ -293,7 +293,7 @@ export class Opencode extends EventEmitter {
 
   private async ensureSession() {
     // one-time migration of the old single-session file into the thread list
-    const legacy = join(dataDir(), 'session.json')
+    const legacy = join(configDir(), 'session.json')
     if (!this.threads.state().threads.length && existsSync(legacy)) {
       try {
         const id = JSON.parse(readFileSync(legacy, 'utf8')).id as string

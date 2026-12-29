@@ -15,7 +15,21 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
 import type { StorageMode, StorageMoveProgress } from '../shared/types'
-import { isSubPath, rewriteVenvConfig, STORAGE_POINTER_FILE, STORAGE_REDIRECT_FILE, validateAppMoveTarget, validateMigrationTarget, writeStoragePointer } from './storage'
+import {
+  CONFIG_ITEMS,
+  HEAVY_DATA_DIRS,
+  STORAGE_POINTER_FILE,
+  STORAGE_REDIRECT_FILE,
+  isSubPath,
+  rewriteVenvConfig,
+  samePath,
+  validateAppMoveTarget,
+  validateMigrationTarget,
+  writeStoragePointer
+} from './storage'
+
+const CONFIG_ITEMS_LOWER = new Set<string>(CONFIG_ITEMS.map((n) => n.toLowerCase()))
+const HEAVY_DATA_LOWER = new Set<string>(HEAVY_DATA_DIRS.map((n) => n.toLowerCase()))
 
 const TRANSIENT_TOP_LEVEL = new Set([
   'lockfile',
@@ -115,9 +129,31 @@ function sumDirExcluding(dir: string, skipAbs?: string): number {
   return total
 }
 
-export function measureAppFolderBytes(appDir: string, dataDir: string): number {
+export function measureAppFolderBytes(appDir: string, dataDir: string, configDir?: string): number {
   const skipData = isSubPath(appDir, dataDir) ? dataDir : undefined
-  return sumDirExcluding(appDir, skipData) + measureDataDirBytes(dataDir)
+  const appBytes = sumDirExcluding(appDir, skipData)
+  if (configDir && samePath(dataDir, configDir)) {
+    return appBytes + sumDirBytes(join(dataDir, 'models'), false) + sumDirBytes(join(dataDir, 'clone'), false)
+  }
+  let dataBytes = 0
+  if (existsSync(dataDir)) {
+    let entries: string[] = []
+    try {
+      entries = readdirSync(dataDir)
+    } catch {}
+    for (const name of entries) {
+      const lower = name.toLowerCase()
+      if (TRANSIENT_TOP_LEVEL.has(lower) || CONFIG_ITEMS_LOWER.has(lower)) continue
+      const full = join(dataDir, name)
+      try {
+        const st = lstatSync(full)
+        if (st.isSymbolicLink()) continue
+        if (st.isFile()) dataBytes += st.size
+        else if (st.isDirectory()) dataBytes += sumDirBytes(full, false)
+      } catch {}
+    }
+  }
+  return appBytes + dataBytes
 }
 
 export function testDirWritable(dir: string): boolean {
@@ -333,14 +369,15 @@ export async function migrateAppFolder(opts: {
   appDir: string
   oldDataDir: string
   newAppDir: string
+  configDir?: string
   onProgress?: (p: StorageMoveProgress) => void
 }): Promise<{ newAppDir: string; newDataDir: string }> {
   const emit = (p: StorageMoveProgress) => opts.onProgress?.(p)
   emit({ phase: 'preparing', copiedBytes: 0, totalBytes: 0, detail: 'Проверка места и прав…' })
 
-  const totalBytes = measureAppFolderBytes(opts.appDir, opts.oldDataDir)
+  const totalBytes = measureAppFolderBytes(opts.appDir, opts.oldDataDir, opts.configDir)
   const freeBytes = getDriveFreeBytes(opts.newAppDir)
-  const check = validateAppMoveTarget(opts.appDir, opts.oldDataDir, opts.newAppDir, totalBytes, freeBytes)
+  const check = validateAppMoveTarget(opts.appDir, opts.oldDataDir, opts.newAppDir, totalBytes, freeBytes, opts.configDir)
   if (!check.ok) throw new Error(check.error)
   if (!testDirWritable(opts.newAppDir)) throw new Error('TARGET_NOT_WRITABLE')
 
@@ -384,12 +421,17 @@ export async function migrateAppFolder(opts: {
       }
     }
 
-    // 2. Copy persistent data folder (models, voices, clone venv/.python, settings, opencode)
+    // 2. Copy persistent heavy data folder (models, voices, clone venv/.python); configs stay in AppData
     if (existsSync(opts.oldDataDir)) {
+      const oldIsConfig = Boolean(opts.configDir && samePath(opts.oldDataDir, opts.configDir))
       const dataEntries = readdirSync(opts.oldDataDir)
       for (const name of dataEntries) {
         const lower = name.toLowerCase()
-        if (TRANSIENT_TOP_LEVEL.has(lower)) continue
+        if (oldIsConfig) {
+          if (!HEAVY_DATA_LOWER.has(lower)) continue
+        } else if (TRANSIENT_TOP_LEVEL.has(lower) || CONFIG_ITEMS_LOWER.has(lower)) {
+          continue
+        }
         const src = join(opts.oldDataDir, name)
         const dst = join(newDataDir, name)
         const st = lstatSync(src)
@@ -419,9 +461,6 @@ export async function migrateAppFolder(opts: {
 
     if (existsSync(join(opts.appDir, 'Jarvis.exe')) && !existsSync(join(opts.newAppDir, 'Jarvis.exe'))) {
       throw new Error('VERIFY_MISSING_EXE')
-    }
-    if (existsSync(join(opts.oldDataDir, 'settings.json')) && !existsSync(join(newDataDir, 'settings.json'))) {
-      throw new Error('VERIFY_MISSING_SETTINGS')
     }
     if (existsSync(join(opts.oldDataDir, 'models')) && !existsSync(join(newDataDir, 'models'))) {
       throw new Error('VERIFY_MISSING_MODELS')
@@ -463,6 +502,7 @@ export function spawnPostQuitAppMoveFinish(opts: {
   const newApp = opts.newAppDir.replace(/[\\/]+$/, '')
   const oldData = opts.oldDataDir.replace(/[\\/]+$/, '')
   const dataInsideOldApp = isSubPath(oldApp, oldData) || oldApp.toLowerCase() === oldData.toLowerCase()
+  const oldDataIsAppData = samePath(oldData, opts.defaultAppData)
   const redirectPath = join(opts.defaultAppData, STORAGE_REDIRECT_FILE)
   const scriptPath = join(tmpdir(), `jarvis-app-move-${process.pid}-${Date.now()}.ps1`)
 
@@ -516,11 +556,19 @@ export function spawnPostQuitAppMoveFinish(opts: {
     `    }`,
     `  }`,
     `} catch {}`,
-    // Remove old folders cleanly once handles are released
+    // Remove old folders cleanly once handles are released (never wipe AppData configs/memory!)
     `for ($i = 0; $i -lt 5; $i++) {`,
     `  if (Test-Path -LiteralPath $oldApp) { Remove-Item -LiteralPath $oldApp -Recurse -Force -ErrorAction SilentlyContinue }`,
-    dataInsideOldApp ? '' : `  if (Test-Path -LiteralPath $oldData) { Remove-Item -LiteralPath $oldData -Recurse -Force -ErrorAction SilentlyContinue }`,
-    `  if (-not (Test-Path -LiteralPath $oldApp)${dataInsideOldApp ? '' : ' -and -not (Test-Path -LiteralPath $oldData)'}) { break }`,
+    dataInsideOldApp
+      ? ''
+      : oldDataIsAppData
+        ? `  foreach ($sub in @('models', 'clone', 'tmp')) { $p = Join-Path $oldData $sub; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } }`
+        : `  if (Test-Path -LiteralPath $oldData) { Remove-Item -LiteralPath $oldData -Recurse -Force -ErrorAction SilentlyContinue }`,
+    dataInsideOldApp
+      ? `  if (-not (Test-Path -LiteralPath $oldApp)) { break }`
+      : oldDataIsAppData
+        ? `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'models')) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'clone'))) { break }`
+        : `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath $oldData)) { break }`,
     `  Start-Sleep -Milliseconds 600`,
     `}`,
     `Remove-Item -LiteralPath '${esc(redirectPath)}' -Force -ErrorAction SilentlyContinue`,
