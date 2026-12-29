@@ -440,15 +440,13 @@ if (-not $SkipWarmup) {
 
 # 9. Verify full runtime and write install marker atomically
 Emit-Stage 97 'Verifying F5 runtime...'
-$verifyRaw = & $py -c "import json, platform, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; print(json.dumps({'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version()}))"
-if ($LASTEXITCODE -ne 0 -or -not $verifyRaw) { throw "F5 runtime verification failed" }
-
-$markerJson = ($verifyRaw | Select-Object -Last 1).Trim()
 $markerPath = Join-Path $dst '.f5-installed.json'
 $markerTmp = "$markerPath.tmp"
-$stamp = (Get-Date).ToUniversalTime().ToString('o')
-$markerObj = & $py -c "import json, sys; d=json.loads(sys.argv[1]); d['installedAt']=sys.argv[2]; print(json.dumps(d))" $markerJson $stamp
-[IO.File]::WriteAllText($markerTmp, ($markerObj | Select-Object -Last 1), [Text.UTF8Encoding]::new($false))
+& $py -c "import datetime, json, pathlib, platform, sys, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; data={'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version(),'installedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}; pathlib.Path(sys.argv[1]).write_text(json.dumps(data), encoding='utf-8'); print(json.dumps(data))" $markerTmp
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $markerTmp -PathType Leaf) -or (Get-Item -LiteralPath $markerTmp).Length -eq 0) {
+  Remove-Item -LiteralPath $markerTmp -Force -ErrorAction SilentlyContinue
+  throw "F5 runtime verification failed"
+}
 Move-Item -LiteralPath $markerTmp -Destination $markerPath -Force
 
 # Free ~3 GB of uv wheel cache after clean install

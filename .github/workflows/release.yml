@@ -60,10 +60,12 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          Jarvis v1.7.2 — Pixel-art 3D planet installer artwork & concise RU/EN README (Windows x64).
+          Jarvis v1.7.3 — Fix F5 voice crash (`wandb.__spec__`), main-thread freezes & marker JSON (Windows x64).
 
-          - Redesigned NSIS installer sidebar and header with detailed pixel-art 3D planet, tilted orbital rings, and satellites matching Jarvis's 3D Holo Core design (white wizard background and `#FFFFFF` header preserved).
-          - Replaced README.md with concise, up-to-date Russian documentation and added README.en.md (English).
+          - Fixed `f5_server.py` startup crash (`ValueError: wandb.__spec__ is None`) with `accelerate 1.16+` by removing the bare `wandb` module stub and assigning a valid `ModuleSpec` to `f5_tts.model.trainer`.
+          - Made `XttsSidecar.killStale()` asynchronous (eliminates main-thread UI freezes during sidecar startup), added 15s failure cooldown, and synced bundled `f5_server.py`/`pronunciation.json` into `data/clone/` automatically on upgrade.
+          - Added Piper fallback if F5 fails to start so replies are still spoken instead of stuck on loading.
+          - Fixed `.f5-installed.json` being written as 0 bytes by PowerShell 5.1 quote stripping.
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@

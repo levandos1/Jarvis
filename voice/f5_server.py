@@ -9,6 +9,7 @@ GET  /health -> "ok" once the model is loaded and warmed up
 so Russian homographs (з+амке / зам+ок, ст+оит / сто+ит) are pronounced accurately.
 """
 import argparse
+import importlib.machinery
 import io
 import json
 import os
@@ -310,14 +311,18 @@ def configure_local_cache_env(here: str = HERE, env: dict[str, str] | None = Non
     return target
 
 
+def install_inference_stubs() -> None:
+    """Stub unused training-only modules without breaking importlib.util.find_spec."""
+    name = 'f5_tts.model.trainer'
+    mod = types.ModuleType(name)
+    mod.__spec__ = importlib.machinery.ModuleSpec(name, loader=None)
+    mod.Trainer = object
+    sys.modules[name] = mod
+
+
 def main() -> None:
     configure_local_cache_env()
-    # Stub unused training/logging imports so inference requires zero cloud packages
-    for _m in ('wandb', 'f5_tts.model.trainer'):
-        _mod = types.ModuleType(_m)
-        if _m == 'f5_tts.model.trainer':
-            _mod.Trainer = object
-        sys.modules[_m] = _mod
+    install_inference_stubs()
 
     ap = argparse.ArgumentParser()
     ap.add_argument('--refs', required=True)

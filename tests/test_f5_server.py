@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import re
 import sys
@@ -7,7 +8,7 @@ VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'voice
 if VOICE_DIR not in sys.path:
     sys.path.insert(0, VOICE_DIR)
 
-from f5_server import configure_local_cache_env, normalize_numbers_ru, prepare_text  # noqa: E402
+from f5_server import configure_local_cache_env, install_inference_stubs, normalize_numbers_ru, prepare_text  # noqa: E402
 
 
 class TestNumberNormalization(unittest.TestCase):
@@ -105,6 +106,13 @@ class TestNumberNormalization(unittest.TestCase):
 
         dev_env = configure_local_cache_env(r'E:\Jarvis\voice', {})
         self.assertEqual(dev_env, {})
+
+    def test_install_inference_stubs_safe_for_find_spec(self):
+        install_inference_stubs()
+        # Must not raise ValueError: wandb.__spec__ is None (breaks accelerate >= 1.16)
+        importlib.util.find_spec('wandb')
+        self.assertIsNotNone(importlib.util.find_spec('f5_tts.model.trainer'))
+        self.assertIs(sys.modules['f5_tts.model.trainer'].Trainer, object)
 
 
 if __name__ == '__main__':

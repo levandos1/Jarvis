@@ -1,5 +1,5 @@
-import { spawn, spawnSync, ChildProcess } from 'child_process'
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { spawn, ChildProcess } from 'child_process'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { createServer } from 'net'
 import { app } from 'electron'
@@ -34,6 +34,7 @@ export class XttsSidecar extends EventEmitter {
   lastError = ''
   lastUsed = Date.now()
   private idleTimer: NodeJS.Timeout | null = null
+  private failCooldownUntil = 0
   idleMinutes = 10
 
   paths() {
@@ -102,15 +103,57 @@ export class XttsSidecar extends EventEmitter {
     }
   }
 
-  /** Kill engines left over from a previous (crashed / force-closed) run — they would hold the GPU memory. */
-  private killStale() {
-    try {
-      spawnSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\.py|f5_server\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
-        { windowsHide: true, timeout: 8000 }
-      )
-    } catch {}
+  private syncBundledFiles() {
+    if (!app.isPackaged) return
+    const srcDir = join(process.resourcesPath, 'voice')
+    const dstDir = join(dataDir(), 'clone')
+    if (!existsSync(dstDir)) return
+    for (const name of ['f5_server.py', 'pronunciation.json']) {
+      try {
+        const src = join(srcDir, name)
+        const dst = join(dstDir, name)
+        if (!existsSync(src)) continue
+        const srcBuf = readFileSync(src)
+        if (!existsSync(dst) || !readFileSync(dst).equals(srcBuf)) {
+          mkdirSync(dstDir, { recursive: true })
+          copyFileSync(src, dst)
+        }
+      } catch {}
+    }
+  }
+
+  /** Kill engines left over from a previous (crashed / force-closed) run — asynchronously so the UI never freezes. */
+  private killStale(): Promise<void> {
+    return new Promise((resolve) => {
+      try {
+        const child = spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\\.py|f5_server\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+          ],
+          { windowsHide: true, stdio: 'ignore' }
+        )
+        const timer = setTimeout(() => {
+          try {
+            child.kill()
+          } catch {}
+          resolve()
+        }, 6000)
+        child.once('close', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        child.once('error', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      } catch {
+        resolve()
+      }
+    })
   }
 
   private set(state: CloneState) {
@@ -122,6 +165,9 @@ export class XttsSidecar extends EventEmitter {
     this.lastUsed = Date.now()
     if (this.state === 'ready' && this.proc) return Promise.resolve()
     if (this.starting) return this.starting
+    if (this.state === 'error' && Date.now() < this.failCooldownUntil) {
+      return Promise.reject(new Error(this.lastError || 'voice clone failed recently'))
+    }
     this.starting = this.start().finally(() => (this.starting = null))
     return this.starting
   }
@@ -130,9 +176,10 @@ export class XttsSidecar extends EventEmitter {
     if (!this.available()) throw new Error('voice clone is not installed')
     this.set('starting')
     this.lastError = ''
+    this.syncBundledFiles()
     this.port = await freePort()
     const p = this.paths()
-    this.killStale()
+    await this.killStale()
     const userClone = join(dataDir(), 'clone')
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
     if (p.script.startsWith(userClone)) {
@@ -170,9 +217,11 @@ export class XttsSidecar extends EventEmitter {
       if (this.state !== 'off' && this.state !== 'ready') {
         const tail = log.split('\n').map((l) => l.trim()).filter((l) => l && !/FutureWarning|weights_only|torch\.load/.test(l)).slice(-4).join(' | ')
         this.lastError = `exit code ${code}: ${tail || 'no output'} (see ${logFile})`
+        this.failCooldownUntil = Date.now() + 15_000
         this.set('error')
       } else if (this.state === 'ready') {
         this.lastError = `engine stopped (code ${code})`
+        this.failCooldownUntil = Date.now() + 15_000
         this.set('error')
       }
     })
@@ -185,6 +234,7 @@ export class XttsSidecar extends EventEmitter {
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1500) })
         if (r.ok) {
+          this.failCooldownUntil = 0
           this.set('ready')
           this.armIdle()
           return
@@ -193,6 +243,7 @@ export class XttsSidecar extends EventEmitter {
       await new Promise((r) => setTimeout(r, 1000))
     }
     this.stop()
+    this.failCooldownUntil = Date.now() + 15_000
     throw new Error('clone engine start timeout')
   }
 
@@ -224,6 +275,7 @@ export class XttsSidecar extends EventEmitter {
   stop() {
     if (this.idleTimer) clearInterval(this.idleTimer)
     this.idleTimer = null
+    this.failCooldownUntil = 0
     this.set('off')
     try {
       this.proc?.kill()

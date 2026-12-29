@@ -907,6 +907,10 @@ export class Assistant extends EventEmitter implements Hub {
       } catch (e) {
         this.clearVoiceLoading()
         console.warn('[tts] cloned voice failed to start:', (e as Error).message)
+        const fallback = chunk.lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
+        if (this.tts.available(fallback)) {
+          return this.tts.synth(chunk.text, fallback, chunk.speed, chunk.lang)
+        }
         throw e
       }
     }
