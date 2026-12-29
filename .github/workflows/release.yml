@@ -69,5 +69,7 @@ jobs:
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@
-          gh release create $tag $exe "$exe.blockmap" 'release\latest.yml' 'release\SHA256SUMS.txt' --verify-tag --title "Jarvis $tag" --notes "$notes"
+          $notesFile = Join-Path (Get-Location) 'release\RELEASE_NOTES.md'
+          [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
+          gh release create $tag $exe "$exe.blockmap" 'release\latest.yml' 'release\SHA256SUMS.txt' --verify-tag --title "Jarvis $tag" --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
