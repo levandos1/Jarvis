@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react'
-import { Bot, Plug, Download, Eye, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
+import { Bot, Plug, Download, Eye, FolderOpen, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
 import type { Settings, UpdateState } from '@shared/types'
 import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
@@ -123,8 +123,14 @@ export function SettingsPage() {
   const assets = useApp((x) => x.assets)
   const progress = useApp((x) => x.progress)
   const python = useApp((x) => x.python)
+  const storage = useApp((x) => x.storage)
+  const storageMove = useApp((x) => x.storageMove)
+  const loadStorage = useApp((x) => x.loadStorage)
   const fetchModels = useApp((x) => x.fetchModels)
   const download = useApp((x) => x.downloadAssets)
+  const [moveTarget, setMoveTarget] = useState('')
+  const [moveErr, setMoveErr] = useState('')
+  const [movingStorage, setMovingStorage] = useState(false)
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
   const [keyDraft, setKeyDraft] = useState(s.apiKey)
   const [fetching, setFetching] = useState(false)
@@ -145,6 +151,7 @@ export function SettingsPage() {
       .finally(() => navigator.mediaDevices.enumerateDevices().then((d) => setMics(d.filter((x) => x.kind === 'audioinput'))))
     api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
     api.invoke('app:info').then((i: any) => setInfo(i))
+    void loadStorage()
     void api.invoke('agent:wake') // provider / connector lists need the agent server
   }, [])
   useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
@@ -540,7 +547,101 @@ export function SettingsPage() {
             )}
 
             {tab === 'models' && (
-              <Group>
+              <>
+                {storage && (
+                  <Group title={t('storage.title')} hint={t('storage.hint')}>
+                    <div style={{ padding: '12px 16px' }}>
+                      <div className="storage-card-head" style={{ marginBottom: 6 }}>
+                        <span className="storage-path">{storage.dataDir}</span>
+                        <span className={'chip ' + (storage.mode === 'portable' ? 'ok' : '')}>
+                          {t('storage.mode.' + storage.mode)}
+                        </span>
+                      </div>
+                      <div className="storage-meta" style={{ marginBottom: 10 }}>
+                        <span>{t('storage.used', { v: storage.usedBytes >= 1024 ** 3 ? `${(storage.usedBytes / 1024 ** 3).toFixed(2)} GB` : `${Math.round(storage.usedBytes / 1024 ** 2)} MB` })}</span>
+                        <span>{t('storage.free', { v: storage.freeBytes >= 1024 ** 3 ? `${(storage.freeBytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(Math.max(0, storage.freeBytes) / 1024 ** 2)} MB` })}</span>
+                      </div>
+                      {storage.freeBytes > 0 && storage.freeBytes < 10 * 1024 ** 3 && (
+                        <div className="storage-warn" style={{ marginBottom: 10 }}>{t('storage.spaceWarn')}</div>
+                      )}
+                      {moveTarget && !movingStorage && (
+                        <div className="python-card" style={{ marginBottom: 10 }}>
+                          <div className="python-card-head">
+                            <span className="python-card-dot" aria-hidden="true" />
+                            <span>{t('storage.moveTarget', { path: moveTarget })}</span>
+                          </div>
+                          <div className="python-card-actions">
+                            <button
+                              className="btn primary sm"
+                              onClick={async () => {
+                                setMoveErr('')
+                                setMovingStorage(true)
+                                try {
+                                  await api.invoke('storage:move', moveTarget)
+                                } catch (e: any) {
+                                  const msg = String(e?.message || e)
+                                  setMoveErr(
+                                    msg.includes('TARGET_SAME') ? t('storage.err.same')
+                                      : msg.includes('INSIDE') ? t('storage.err.nested')
+                                      : msg.includes('SPACE') ? t('storage.err.space')
+                                      : msg.includes('WRITABLE') ? t('storage.err.write')
+                                      : msg
+                                  )
+                                  setMovingStorage(false)
+                                }
+                              }}
+                            >
+                              {t('storage.moveConfirm')}
+                            </button>
+                            <button className="btn sm" onClick={() => setMoveTarget('')}>{t('routines.cancel')}</button>
+                          </div>
+                        </div>
+                      )}
+                      {movingStorage && storageMove && (
+                        <div style={{ marginBottom: 10 }}>
+                          <div className="inline-progress-head" style={{ marginBottom: 6 }}>
+                            <span>
+                              <Loader2 size={13} className="spin" style={{ verticalAlign: '-2px', marginRight: 6 }} />
+                              {storageMove.detail || t('storage.moving')}
+                            </span>
+                            <b>{storageMove.totalBytes > 0 ? Math.min(100, Math.round((storageMove.copiedBytes / storageMove.totalBytes) * 100)) : 0}%</b>
+                          </div>
+                          <div className={'bar active' + (storageMove.totalBytes <= 0 ? ' indeterminate' : '')}>
+                            <i style={{ width: `${storageMove.totalBytes > 0 ? Math.min(100, Math.round((storageMove.copiedBytes / storageMove.totalBytes) * 100)) : 38}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {moveErr && <div className="asset-status bad" style={{ marginBottom: 8 }}>{t('storage.moveError', { err: moveErr })}</div>}
+                      <div className="storage-actions">
+                        <button className="btn sm" onClick={() => void api.invoke(IPC.openPath, storage.dataDir)}>
+                          <FolderOpen size={14} /> {t('storage.openFolder')}
+                        </button>
+                        <button
+                          className="btn sm"
+                          disabled={movingStorage}
+                          onClick={async () => {
+                            setMoveErr('')
+                            const pick = await api.invoke('storage:pick')
+                            if (!pick || pick.canceled) return
+                            if (pick.error) {
+                              setMoveErr(
+                                pick.error === 'TARGET_SAME' ? t('storage.err.same')
+                                  : pick.error === 'TARGET_INSIDE_CURRENT' || pick.error === 'CURRENT_INSIDE_TARGET' ? t('storage.err.nested')
+                                  : pick.error === 'INSUFFICIENT_SPACE' ? t('storage.err.space')
+                                  : pick.error
+                              )
+                              return
+                            }
+                            setMoveTarget(pick.targetDir || '')
+                          }}
+                        >
+                          {t('storage.moveBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  </Group>
+                )}
+                <Group>
                 {python && (
                   <div className="asset">
                     <div>
@@ -629,6 +730,7 @@ export function SettingsPage() {
                   </div>
                 </div>
               </Group>
+              </>
             )}
 
             {tab === 'about' && (

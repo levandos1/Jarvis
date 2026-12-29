@@ -275,6 +275,32 @@ export interface PythonStatus {
   reason?: string
 }
 
+export type StorageMode = 'appdata' | 'portable' | 'custom'
+
+export interface StorageInfo {
+  dataDir: string
+  mode: StorageMode
+  usedBytes: number
+  freeBytes: number
+  defaultAppData: string
+  exeDir: string
+}
+
+export interface StoragePickResult {
+  canceled: boolean
+  targetDir?: string
+  freeBytes?: number
+  error?: string
+}
+
+export interface StorageMoveProgress {
+  phase: 'preparing' | 'copying' | 'verifying' | 'restarting' | 'error'
+  copiedBytes: number
+  totalBytes: number
+  detail?: string
+  error?: string
+}
+
 export interface AppStatus {
   state: AssistantState
   opencode: 'starting' | 'ready' | 'error' | 'stopped' | 'sleeping'

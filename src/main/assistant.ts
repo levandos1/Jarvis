@@ -66,7 +66,7 @@ export class Assistant extends EventEmitter implements Hub {
   readonly scanWin = hasNative() ? this.win : new WinBridge()
   readonly overlay = new Overlay()
   private grantedThreads = new Set<string>()
-  readonly tmpDir = join(app.getPath('temp'), 'jarvis')
+  readonly tmpDir = join(dataDir(), 'tmp')
   readonly speech: SpeechEngine
   readonly tts: Tts
   readonly xtts = new XttsSidecar()

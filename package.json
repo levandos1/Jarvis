@@ -1,7 +1,7 @@
 {
   "name": "jarvis-assistant",
   "productName": "Jarvis",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Voice-first AI desktop assistant powered by the opencode agent harness",
   "main": "out/main/index.js",
   "author": "Jarvis contributors",
@@ -135,14 +135,14 @@
         "ru_RU",
         "en_US"
       ],
-      "language": "1049"
+      "language": "1049",
+      "include": "build/installer.nsh"
     },
     "publish": [
       {
         "provider": "github",
         "owner": "levandos1",
-        "repo": "jarvis-agent",
-        "private": true
+        "repo": "jarvis-agent"
       }
     ]
   },

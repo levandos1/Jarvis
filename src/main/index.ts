@@ -1,17 +1,27 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer } from 'electron'
-import { join } from 'path'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer } from 'electron'
+import { dirname, join } from 'path'
 import { existsSync } from 'fs'
-import { IPC, type PythonStatus, type Settings, type SetupProgress } from '../shared/types'
+import { IPC, type PythonStatus, type Settings, type SetupProgress, type StorageInfo, type StoragePickResult } from '../shared/types'
 import { Assistant } from './assistant'
 import { dataDir } from './store'
 import { listAssets, installAsset } from './models'
 import { detectPython } from './python-check'
+import { normalizeTargetDataDir, resolveStoragePath, validateMigrationTarget } from './storage'
+import { getDriveFreeBytes, measureDataDirBytes, migrateStorageData, spawnPostQuitCleanupAndRelaunch } from './storage-migrate'
 import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
 
-// Optional isolated profile for development only.
-if (!app.isPackaged && process.env.JARVIS_USERDATA) app.setPath('userData', process.env.JARVIS_USERDATA)
+// Resolve storage location (portable/custom/appdata) BEFORE single-instance lock, logging, and store initialization.
+const defaultAppData = join(app.getPath('appData'), 'Jarvis')
+const exeDir = app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath()
+const activeStorage = resolveStoragePath({
+  exeDir,
+  defaultUserData: defaultAppData,
+  isPackaged: app.isPackaged,
+  envUserData: process.env.JARVIS_USERDATA
+})
+app.setPath('userData', activeStorage.dataDir)
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
@@ -301,6 +311,63 @@ function wireIpc() {
   ipcMain.handle(IPC.modelAssets, () => listAssets(dataDir()))
   ipcMain.handle(IPC.modelDownload, (_e, ids: string[], opts?: { allowPythonInstall?: boolean }) => installAssets(ids, 1, opts))
   ipcMain.handle('python:check', () => refreshPythonStatus())
+  ipcMain.handle('setup:start', () => {
+    void autoInstall()
+    return true
+  })
+  ipcMain.handle('storage:info', (): StorageInfo => ({
+    dataDir: dataDir(),
+    mode: activeStorage.mode,
+    usedBytes: measureDataDirBytes(dataDir()),
+    freeBytes: getDriveFreeBytes(dataDir()),
+    defaultAppData,
+    exeDir
+  }))
+  ipcMain.handle('storage:pick', async (): Promise<StoragePickResult> => {
+    const res = await dialog.showOpenDialog(mainWin && !mainWin.isDestroyed() ? mainWin : (undefined as any), {
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: dataDir()
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    const targetDir = normalizeTargetDataDir(res.filePaths[0], exeDir)
+    const usedBytes = measureDataDirBytes(dataDir())
+    const freeBytes = getDriveFreeBytes(targetDir)
+    const check = validateMigrationTarget(dataDir(), targetDir, usedBytes, freeBytes)
+    return {
+      canceled: false,
+      targetDir,
+      freeBytes,
+      error: check.ok ? undefined : check.error
+    }
+  })
+  let movingStorage = false
+  ipcMain.handle('storage:move', async (_e, rawTargetDir: string) => {
+    if (movingStorage) throw new Error('MOVE_IN_PROGRESS')
+    movingStorage = true
+    const oldDir = dataDir()
+    try {
+      await assistant.dispose()
+      const result = await migrateStorageData({
+        oldDir,
+        newDir: String(rawTargetDir),
+        exeDir,
+        defaultUserData: defaultAppData,
+        onProgress: (p) => broadcast('storage:progress', p)
+      })
+      spawnPostQuitCleanupAndRelaunch({
+        pid: process.pid,
+        oldDir,
+        exePath: app.getPath('exe'),
+        isPackaged: app.isPackaged
+      })
+      quitting = true
+      setTimeout(() => app.quit(), 250)
+      return result
+    } catch (e) {
+      movingStorage = false
+      throw e
+    }
+  })
 
   ipcMain.handle(IPC.routines, () => assistant.routines.list())
   ipcMain.handle(IPC.routinesSave, (_e, r) => assistant.routines.save1(r))
@@ -537,7 +604,11 @@ app.whenReady().then(async () => {
   registerHotkey()
   applyAutoStart()
   await assistant.init()
-  void autoInstall()
+  // On first launch with missing required models, wait for user to confirm/change the storage folder in SetupModal.
+  const hasMissingRequired = listAssets(dataDir()).some((a) => a.required && !a.installed)
+  if (assistant.settings().setupDone || !hasMissingRequired) {
+    void autoInstall()
+  }
   updater.init(assistant.settings().autoUpdate)
   updater.on('state', (st) => broadcast('update:changed', st))
 })

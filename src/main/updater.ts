@@ -30,8 +30,8 @@ export class Updater extends EventEmitter {
   }
 
   get supported() {
-    // Private GitHub releases require a runtime credential; never embed one in the app.
-    return app.isPackaged && Boolean(process.env.GH_TOKEN || process.env.GITHUB_TOKEN)
+    // Public GitHub releases update without a token; optional GH_TOKEN still works while the repo is private.
+    return app.isPackaged
   }
 
   init(mode: 'ask' | 'auto' | 'off') {
