@@ -60,12 +60,11 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $exe = "release\Jarvis-Setup-$version.exe"
           $notes = @'
-          Jarvis v1.7.3 — Fix F5 voice crash (`wandb.__spec__`), main-thread freezes & marker JSON (Windows x64).
+          Jarvis v1.7.4 — Fix Settings lag, F5-TTS word cutoffs & dropped voice commands (Windows x64).
 
-          - Fixed `f5_server.py` startup crash (`ValueError: wandb.__spec__ is None`) with `accelerate 1.16+` by removing the bare `wandb` module stub and assigning a valid `ModuleSpec` to `f5_tts.model.trainer`.
-          - Made `XttsSidecar.killStale()` asynchronous (eliminates main-thread UI freezes during sidecar startup), added 15s failure cooldown, and synced bundled `f5_server.py`/`pronunciation.json` into `data/clone/` automatically on upgrade.
-          - Added Piper fallback if F5 fails to start so replies are still spoken instead of stuck on loading.
-          - Fixed `.f5-installed.json` being written as 0 bytes by PowerShell 5.1 quote stripping.
+          - Fixed Settings lag by switching folder-size calculation and Python detection to non-blocking async I/O with caching, lazy-loading tab data, throttling slider/accent updates, avoiding unnecessary Win32 tray rebuilds, and reloading ASR only when STT model or language changes.
+          - Fixed F5-TTS abrupt word cutoffs with phonetic duration estimation (accounting for Latin words, acronyms, digits, and internal pauses), tail-clip detection with single automatic retry, softer tail trimming/fade release, expanded English pronunciation rules, and persistent WebAudio FX nodes with epoch-based cancellation.
+          - Fixed dropped voice commands by expanding observed Jarvis ASR wake aliases, enabling full-utterance loose wake matching with stricter onset/similarity gating, filtering single-letter breath noise in command mode, pausing command timeout while ASR runs, switching speech echo filtering to ordered trailing-window matching, and guarding OpenCode turns against stale idle events after abort.
 
           Unsigned installer: verify SHA256SUMS.txt before installation.
           '@

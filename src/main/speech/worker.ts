@@ -39,6 +39,7 @@ let wakeEnabled = true
 
 let mode: SpeechMode = 'wake'
 let modeTimer: NodeJS.Timeout | null = null
+let lastCommandTimeoutMs = 0
 let ring: Float32Array[] = []
 let ringLen = 0
 
@@ -113,6 +114,7 @@ function setMode(next: SpeechMode, timeoutMs = 0, silent = false) {
   if (modeTimer) clearTimeout(modeTimer)
   modeTimer = null
   if (next === 'command' && timeoutMs > 0) {
+    lastCommandTimeoutMs = timeoutMs
     // Silence window: give up after `timeoutMs` without speech — but never cut the user off mid-sentence.
     const hardStop = Date.now() + timeoutMs + 70_000 // an utterance that never ends (noise/music) must not hold us forever
     const expire = () => {
@@ -192,6 +194,11 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
   if (isSpeaking && !commandMode) return
   if (!commandMode && (!wakeEnabled || (!gateHit && samples.length > (WAKE_CAP_MS / 1000) * SR))) return
   if (!commandMode && Date.now() < ignoreUntil) return
+  if (commandMode && modeTimer) {
+    // Pause the silence timer while ASR decodes this utterance so timedOut never cancels a valid command.
+    clearTimeout(modeTimer)
+    modeTimer = null
+  }
   send({ type: 'job', samples, commandMode, gateHit, partial }, [samples.buffer])
 }
 
@@ -288,6 +295,11 @@ parentPort!.on('message', (m: any) => {
       break
     case 'mode':
       setMode(m.mode, m.timeoutMs || 0, !!m.silent)
+      break
+    case 'rearmMode':
+      if (mode === 'command' && !modeTimer && lastCommandTimeoutMs > 0) {
+        setMode('command', lastCommandTimeoutMs, true)
+      }
       break
     case 'config':
       if (m.aliases) aliases = m.aliases

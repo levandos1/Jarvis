@@ -17,7 +17,7 @@ import {
   validateMigrationTarget,
   writeStoragePointer
 } from '../src/main/storage.ts'
-import { measureAppFolderBytes, measureDataDirBytes, migrateAppFolder, migrateStorageData } from '../src/main/storage-migrate.ts'
+import { measureAppFolderBytes, measureAppFolderBytesAsync, measureDataDirBytes, migrateAppFolder, migrateStorageData } from '../src/main/storage-migrate.ts'
 import { computeBannerProgress } from '../src/shared/progress.ts'
 import type { ModelAsset, SetupProgress } from '../src/shared/types.ts'
 
@@ -315,6 +315,8 @@ test('migrateAppFolder and measureAppFolderBytes keep only heavy dirs when oldDa
 
     const measured = measureAppFolderBytes(oldApp, appData, appData)
     assert.equal(measured, 1024 + 2048 + 512)
+    assert.equal(await measureAppFolderBytesAsync(oldApp, appData, appData), measured)
+    assert.equal(await measureAppFolderBytesAsync(oldApp, join(appData, 'models')), measureAppFolderBytes(oldApp, join(appData, 'models')))
 
     assert.deepEqual(validateAppMoveTarget(oldApp, appData, appData, 100, 1e12, appData), {
       ok: false,

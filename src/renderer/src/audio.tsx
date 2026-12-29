@@ -97,23 +97,16 @@ function stopMic() {
 let outCtx: AudioContext | null = null
 let current: { src: AudioBufferSourceNode; id: string } | null = null
 let analyser: AnalyserNode | null = null
+let dryGain: GainNode | null = null
+let fxInput: AudioNode | null = null
+let fxGain: GainNode | null = null
 let levelTimer: number | null = null
+let stopEpoch = 0
+const cancelledIds = new Set<string>()
 
-function ensureOut() {
-  if (!outCtx) {
-    outCtx = new AudioContext()
-    analyser = outCtx.createAnalyser()
-    analyser.fftSize = 512
-    analyser.connect(outCtx.destination)
-  }
-  return outCtx
-}
-
-function jarvisChain(ctx: AudioContext, fx: boolean, volume: number): { input: AudioNode } {
+function buildFxChain(ctx: AudioContext, dest: AudioNode): { input: AudioNode; gain: GainNode } {
   const gain = ctx.createGain()
-  gain.gain.value = volume
-  gain.connect(analyser!)
-  if (!fx) return { input: gain }
+  gain.connect(dest)
   // gentle "digital butler" polish: presence lift, air, short metallic comb, soft limiter
   const hp = ctx.createBiquadFilter()
   hp.type = 'highpass'
@@ -141,7 +134,22 @@ function jarvisChain(ctx: AudioContext, fx: boolean, volume: number): { input: A
   comp.connect(delay)
   delay.connect(fb).connect(delay)
   delay.connect(wet).connect(gain)
-  return { input: hp }
+  return { input: hp, gain }
+}
+
+function ensureOut() {
+  if (!outCtx) {
+    outCtx = new AudioContext()
+    analyser = outCtx.createAnalyser()
+    analyser.fftSize = 512
+    analyser.connect(outCtx.destination)
+    dryGain = outCtx.createGain()
+    dryGain.connect(analyser)
+    const fx = buildFxChain(outCtx, analyser)
+    fxInput = fx.input
+    fxGain = fx.gain
+  }
+  return outCtx
 }
 
 function startLevels() {
@@ -164,19 +172,37 @@ function stopLevels() {
 }
 
 async function play(req: { id: string; wav: Uint8Array; fx: boolean; volume: number }) {
+  const myEpoch = stopEpoch
   const ctx = ensureOut()
   if (ctx.state === 'suspended') await ctx.resume()
   try {
     const ab = req.wav.buffer.slice(req.wav.byteOffset, req.wav.byteOffset + req.wav.byteLength) as ArrayBuffer
     const buf = await ctx.decodeAudioData(ab)
+    if (myEpoch !== stopEpoch || cancelledIds.delete(req.id)) {
+      api.send(IPC.ttsEnded, req.id)
+      return
+    }
+    if (current) {
+      try {
+        current.src.stop()
+      } catch {}
+    }
     const src = ctx.createBufferSource()
     src.buffer = buf
-    const chain = jarvisChain(ctx, req.fx, req.volume)
-    src.connect(chain.input)
+    if (req.fx) {
+      fxGain!.gain.value = req.volume
+      src.connect(fxInput!)
+    } else {
+      dryGain!.gain.value = req.volume
+      src.connect(dryGain!)
+    }
     current = { src, id: req.id }
     src.onended = () => {
+      try {
+        src.disconnect()
+      } catch {}
       if (current?.id === req.id) current = null
-      stopLevels()
+      if (!current) stopLevels()
       api.send(IPC.ttsEnded, req.id)
     }
     startLevels()
@@ -213,7 +239,20 @@ async function main() {
     if (changed) void startMic()
   })
   api.on(IPC.ttsPlay, (req: any) => void play(req))
-  api.on(IPC.ttsStop, () => {
+  api.on(IPC.ttsStop, (id?: string) => {
+    if (id) {
+      if (current?.id === id) {
+        try {
+          current.src.stop()
+        } catch {}
+      } else {
+        if (cancelledIds.size >= 32) cancelledIds.delete(cancelledIds.values().next().value!)
+        cancelledIds.add(id)
+      }
+      return
+    }
+    stopEpoch++
+    cancelledIds.clear()
     try {
       current?.src.stop()
     } catch {}

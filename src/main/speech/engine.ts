@@ -72,7 +72,9 @@ export class SpeechEngine extends EventEmitter {
     const base = s.wakePhrases.map((x) => x.toLowerCase().trim()).filter(Boolean)
     // the recognisers write the default name many ways; accept the common ones without asking the user to list them
     const jarvis = ['джарвис', 'jarvis', 'жарвис'].some((a) => base.includes(a))
-    const extra = jarvis ? ['джарви', 'джави', 'жарви', 'джарвиз', 'джервис', 'джарвес'] : []
+    const extra = jarvis
+      ? ['джарви', 'джави', 'жарви', 'джарвиз', 'джервис', 'джарвес', 'джарльс', 'джаральс', 'джарис', 'джарас', 'джеарвис', 'джеарис', 'джералс']
+      : []
     return Array.from(new Set([...base, ...extra]))
   }
 
@@ -216,19 +218,26 @@ export class SpeechEngine extends EventEmitter {
         this.produced = true
         // A command we were waiting for has been consumed: leave command mode BEFORE the consumer sees the transcript,
         // so it can open a new listening window (wake-only "Джарвис" → "Да, сэр?" → listen) without us cancelling it.
-        if (this.inFlight?.commandMode) this.worker?.postMessage({ type: 'mode', mode: 'wake', silent: true })
+        if (this.inFlight?.commandMode) {
+          this.mode = 'wake'
+          this.worker?.postMessage({ type: 'mode', mode: 'wake', silent: true })
+        }
         // Wake-only ("Джарвис" + pause): the recogniser process may still have been cold-starting, so the user's actual
         // command can already be queued behind this job. It is a command, not room chatter.
-        if (this.inFlight && !this.inFlight.commandMode && !String(m.event.text || '').trim()) {
+        if (this.inFlight && !this.inFlight.commandMode && String(m.event.text || '').trim().length < 2) {
           for (const j of this.queue) j.commandMode = true
         }
       }
       this.emit('event', m.event)
     } else if (m.type === 'done') {
       const wasProduced = this.produced
+      const wasCommand = !!this.inFlight?.commandMode
       this.inFlight = null
       this.emit('event', { type: 'busy', on: false })
-      if (!wasProduced) this.emit('event', { type: 'noResult' })
+      if (!wasProduced) {
+        if (wasCommand && this.queue.length === 0) this.worker?.postMessage({ type: 'rearmMode' })
+        this.emit('event', { type: 'noResult' })
+      }
       this.armIdle()
       this.pump()
     }
@@ -260,10 +269,10 @@ export class SpeechEngine extends EventEmitter {
     this.worker?.postMessage({ type: 'speaking', on })
   }
 
-  updateConfig() {
+  updateConfig(opts: { reloadAsr?: boolean } = {}) {
     const s = this.getSettings()
     this.worker?.postMessage({ type: 'config', aliases: this.aliases(), wakeEnabled: s.wakeEnabled })
-    this.killChild() // language / model choice changed: the next utterance starts a fresh child with the new settings
+    if (opts.reloadAsr !== false) this.killChild() // language / model choice changed: the next utterance starts a fresh child with the new settings
   }
 
   restart() {

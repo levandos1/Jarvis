@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { DEFAULT_SETTINGS, type PythonCandidate } from '../src/shared/types.ts'
 import {
+  detectPythonAsync,
   evaluatePythonCandidates,
   isCompatiblePython,
   parsePyLauncherOutput,
@@ -169,6 +170,19 @@ test('assets-check validates files and skips complete resources in temp dir', ()
     writeFileSync(join(clone, 'f5_ru', 'model_v2.safetensors'), Buffer.alloc(100))
     assert.equal(isF5Installed(tmp, { packaged: true }), false)
     assert.ok(F5_MODEL_BYTES > 1_000_000_000)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('detectPythonAsync returns valid PythonStatus without throwing', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'jarvis-py-async-'))
+  try {
+    const st = await detectPythonAsync(tmp)
+    assert.ok(st.status === 'ok' || st.status === 'missing' || st.status === 'incompatible')
+    assert.equal(st.minVersion, '3.10')
+    assert.equal(st.maxVersion, '3.12')
+    assert.ok(Array.isArray(st.found))
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

@@ -136,6 +136,14 @@ interface Job {
   language: string
 }
 
+/** True for punctuation or single-letter breath/click artifacts that must not consume commandMode. */
+export function isCommandNoise(text: string): boolean {
+  const t = text.trim()
+  if (!t) return true
+  if (/\d/.test(t)) return false
+  return (t.match(/\p{L}/gu) || []).length < 2
+}
+
 function runJob(m: Job) {
   const emit = (event: any) => process.send!({ type: 'event', id: m.id, event })
   let produced = false
@@ -156,6 +164,7 @@ function runJob(m: Job) {
       if (!raw) return
       const r = stripWake(raw, m.aliases, m.sensitivity, relaxed)
       command = r.hit ? r.command : raw
+      if (isCommandNoise(command)) return
     } else {
       // Stage 1: Russian recogniser on every short utterance — finds the wake word even if the cheap gate misheard it.
       let verified = false
@@ -170,9 +179,8 @@ function runJob(m: Job) {
           const r = g ? stripWake(g, m.aliases, m.sensitivity, relaxed) : { command: '', hit: null }
           const looseThr = wakeThreshold(m.sensitivity) - 0.14
           // Two independent recognisers vouching for the name is stronger than one: if the streaming gate hit,
-          // also check the flushed streaming partial AND a slightly looser threshold on short GigaAM outputs (1-2 words).
-          const gWords = g ? g.trim().split(/\s+/).filter(Boolean) : []
-          const gLoose = !r.hit && m.gateHit && gWords.length > 0 && gWords.length <= 2 ? stripWake(g, m.aliases, m.sensitivity, looseThr) : null
+          // check the leading words with a slightly looser threshold (any utterance length) AND the flushed partial.
+          const gLoose = !r.hit && m.gateHit && g.length > 0 ? stripWake(g, m.aliases, m.sensitivity, looseThr, 2) : null
           const gateHeard = !r.hit && !gLoose?.hit && m.gateHit ? findWake(m.partial, m.aliases, m.sensitivity, 3, looseThr) : null
           if (!r.hit && !gLoose?.hit && !gateHeard) {
             if (m.language === 'ru' || mostlyRussian(g)) {

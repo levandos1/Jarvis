@@ -126,7 +126,7 @@ export async function bootstrap(opts: { chat?: boolean } = {}) {
     api.on(IPC.chatReset, () => void st.getState().loadChat())
     api.on(IPC.threadsChanged, (t: ThreadState) => st.setState({ threads: t }))
     await st.getState().loadChat()
-    await Promise.all([st.getState().loadRoutines(), st.getState().loadMemory(), st.getState().loadAssets(), st.getState().loadPython(), st.getState().loadStorage(), st.getState().fetchModels(false)])
+    await Promise.all([st.getState().loadRoutines(), st.getState().loadMemory(), st.getState().loadAssets(), st.getState().loadPython(), st.getState().fetchModels(false)])
     api.on(IPC.routinesChanged, () => void st.getState().loadRoutines())
     api.on(IPC.memoryChanged, () => void st.getState().loadMemory())
     const missing = st.getState().assets.some((a) => a.required && !a.installed)

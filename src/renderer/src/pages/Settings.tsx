@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from 'react'
+import { ReactNode, useEffect, useRef, useState } from 'react'
 import { Bot, Plug, Download, Eye, FolderOpen, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
 import type { Settings, UpdateState } from '@shared/types'
 import { api, IPC } from '../api'
@@ -48,12 +48,103 @@ function Group({ title, hint, children }: { title?: string; hint?: string; child
 const Switch = ({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) => <button className={'switch' + (on ? ' on' : '')} onClick={() => onChange(!on)} />
 
 function Slider({ value, min, max, step, onChange }: { value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
-  const p = ((value - min) / (max - min)) * 100
+  const [draft, setDraft] = useState(value)
+  const timerRef = useRef<number | null>(null)
+  const pendingRef = useRef<number | null>(null)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  useEffect(() => {
+    setDraft(value)
+  }, [value])
+  useEffect(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current)
+  }, [])
+  const flush = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    if (pendingRef.current !== null) {
+      const next = pendingRef.current
+      pendingRef.current = null
+      onChangeRef.current(next)
+    }
+  }
+  const schedule = (v: number) => {
+    setDraft(v)
+    pendingRef.current = v
+    if (timerRef.current !== null) return
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      if (pendingRef.current !== null) {
+        const next = pendingRef.current
+        pendingRef.current = null
+        onChangeRef.current(next)
+      }
+    }, 80)
+  }
+  const p = ((draft - min) / (max - min)) * 100
   return (
     <>
-      <input className="slider" type="range" min={min} max={max} step={step} value={value} style={{ ['--p' as any]: p + '%' }} onChange={(e) => onChange(Number(e.target.value))} />
-      <span style={{ minWidth: 38, textAlign: 'right', color: 'var(--text-2)', fontVariantNumeric: 'tabular-nums' }}>{value.toFixed(step < 1 ? 2 : 0)}</span>
+      <input
+        className="slider"
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        style={{ ['--p' as any]: p + '%' }}
+        onChange={(e) => schedule(Number(e.target.value))}
+        onPointerUp={flush}
+        onKeyUp={flush}
+        onBlur={flush}
+      />
+      <span style={{ minWidth: 38, textAlign: 'right', color: 'var(--text-2)', fontVariantNumeric: 'tabular-nums' }}>{draft.toFixed(step < 1 ? 2 : 0)}</span>
     </>
+  )
+}
+
+function AccentPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [draft, setDraft] = useState(/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#38d6ff')
+  const timerRef = useRef<number | null>(null)
+  const pendingRef = useRef<string | null>(null)
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+  useEffect(() => {
+    if (/^#[0-9a-fA-F]{6}$/.test(value)) setDraft(value)
+  }, [value])
+  useEffect(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current)
+  }, [])
+  const flush = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    if (pendingRef.current !== null) {
+      const next = pendingRef.current
+      pendingRef.current = null
+      onChangeRef.current(next)
+    }
+  }
+  const schedule = (v: string) => {
+    setDraft(v)
+    pendingRef.current = v
+    if (timerRef.current !== null) return
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      if (pendingRef.current !== null) {
+        const next = pendingRef.current
+        pendingRef.current = null
+        onChangeRef.current(next)
+      }
+    }, 80)
+  }
+  return (
+    <label className="swatch-picker" title="Custom hex color">
+      <input type="color" value={draft} onChange={(e) => schedule(e.target.value)} onBlur={flush} />
+      <span>{draft.toUpperCase()}</span>
+    </label>
   )
 }
 
@@ -138,26 +229,65 @@ export function SettingsPage() {
   const [extra, setExtra] = useState<{ id: string; name: string; lang: 'ru' | 'en' | 'both' }[]>([])
   const [info, setInfo] = useState<any>(null)
   const [upd, setUpd] = useState<UpdateState | null>(null)
-  useEffect(() => {
-    void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
-    return api.on('update:changed', (u: UpdateState) => setUpd(u))
-  }, [])
+  const [tab, setTabState] = useState<Tab>(() => {
+    try {
+      const v = localStorage.getItem('jarvis.settingsTab') as Tab | null
+      return v && TABS.some((x) => x.id === v) ? v : 'general'
+    } catch {
+      return 'general'
+    }
+  })
+  const setTab = (v: Tab) => {
+    setTabState(v)
+    try {
+      localStorage.setItem('jarvis.settingsTab', v)
+    } catch {}
+  }
 
   useEffect(() => {
-    navigator.mediaDevices
-      .getUserMedia({ audio: true })
-      .then((st) => st.getTracks().forEach((t) => t.stop()))
-      .catch(() => {})
-      .finally(() => navigator.mediaDevices.enumerateDevices().then((d) => setMics(d.filter((x) => x.kind === 'audioinput'))))
-    api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
-    api.invoke('app:info').then((i: any) => setInfo(i))
-    void loadStorage()
-    void api.invoke('agent:wake') // provider / connector lists need the agent server
+    return api.on('update:changed', (u: UpdateState) => setUpd(u))
   }, [])
+  useEffect(() => {
+    if (tab !== 'listening' || mics.length > 0) return
+    let cancelled = false
+    const listMics = async () => {
+      try {
+        let devs = await navigator.mediaDevices.enumerateDevices()
+        let inputs = devs.filter((x) => x.kind === 'audioinput')
+        if (inputs.length > 0 && inputs.every((x) => !x.label)) {
+          try {
+            const st = await navigator.mediaDevices.getUserMedia({ audio: true })
+            st.getTracks().forEach((tr) => tr.stop())
+            devs = await navigator.mediaDevices.enumerateDevices()
+            inputs = devs.filter((x) => x.kind === 'audioinput')
+          } catch {}
+        }
+        if (!cancelled) setMics(inputs)
+      } catch {}
+    }
+    void listMics()
+    return () => {
+      cancelled = true
+    }
+  }, [tab, mics.length])
+  useEffect(() => {
+    if (tab === 'models') {
+      if (!storage) void loadStorage()
+      if (!ocr) void api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
+    }
+    if (tab === 'agent' || tab === 'connectors') {
+      void api.invoke('agent:wake') // provider / connector lists need the agent server
+    }
+    if (tab === 'about') {
+      void api.invoke('app:info').then((i: any) => setInfo(i))
+      void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
+    }
+  }, [tab, storage, ocr, loadStorage])
   useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
   useEffect(() => {
-    api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
-  }, [assets])
+    if (tab !== 'voice' && tab !== 'models') return
+    void api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
+  }, [tab, assets])
 
   const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.id !== 'f5-jarvis-voice' && a.installed)
   const ruVoices = voices.filter((v) => v.id.startsWith('ru_') || v.id.includes('-ru'))
@@ -181,20 +311,6 @@ export function SettingsPage() {
   const modelList = models.length ? models : []
   const has = (id: string) => modelList.some((m) => m.id === id)
 
-  const [tab, setTabState] = useState<Tab>(() => {
-    try {
-      const v = localStorage.getItem('jarvis.settingsTab') as Tab | null
-      return v && TABS.some((x) => x.id === v) ? v : 'general'
-    } catch {
-      return 'general'
-    }
-  })
-  const setTab = (v: Tab) => {
-    setTabState(v)
-    try {
-      localStorage.setItem('jarvis.settingsTab', v)
-    } catch {}
-  }
   const cur = TABS.find((x) => x.id === tab)!
   const engine = s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'
 
@@ -237,14 +353,7 @@ export function SettingsPage() {
                           onClick={() => patch({ accent: c })}
                         />
                       ))}
-                      <label className="swatch-picker" title="Custom hex color">
-                        <input
-                          type="color"
-                          value={/^#[0-9a-fA-F]{6}$/.test(s.accent) ? s.accent : '#38d6ff'}
-                          onChange={(e) => patch({ accent: e.target.value })}
-                        />
-                        <span>{s.accent.toUpperCase()}</span>
-                      </label>
+                      <AccentPicker value={s.accent} onChange={(c) => patch({ accent: c })} />
                     </div>
                   </Row>
                   <Row label={t('settings.orbStyle')}>

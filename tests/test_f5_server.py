@@ -8,7 +8,16 @@ VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'voice
 if VOICE_DIR not in sys.path:
     sys.path.insert(0, VOICE_DIR)
 
-from f5_server import configure_local_cache_env, install_inference_stubs, normalize_numbers_ru, prepare_text  # noqa: E402
+from f5_server import (  # noqa: E402
+    configure_local_cache_env,
+    estimate_fix_duration,
+    install_inference_stubs,
+    is_tail_clipped,
+    normalize_numbers_ru,
+    phonetic_units,
+    polish_tail,
+    prepare_text,
+)
 
 
 class TestNumberNormalization(unittest.TestCase):
@@ -113,6 +122,51 @@ class TestNumberNormalization(unittest.TestCase):
         importlib.util.find_spec('wandb')
         self.assertIsNotNone(importlib.util.find_spec('f5_tts.model.trainer'))
         self.assertIs(sys.modules['f5_tts.model.trainer'].Trainer, object)
+
+    def test_phonetic_units_and_duration_headroom(self):
+        self.assertAlmostEqual(phonetic_units('Да, сэр.'), phonetic_units('Д+а, с+эр.'))
+        self.assertGreater(phonetic_units('Steam'), phonetic_units('Стим') * 0.9)
+        self.assertGreater(phonetic_units('VS'), phonetic_units('ВС'))
+        ref_sec = 5.24
+        ref_units = phonetic_units('Добрый вечер, сэр. Все системы работают в штатном режиме, критических ошибок не обнаружено.')
+        short_fd = estimate_fix_duration('Да, с+эр.', 1.0, ref_sec, ref_units)
+        self.assertGreaterEqual(short_fd - ref_sec, 1.4)
+        steam_fd = estimate_fix_duration('Steam зап+ущен, с+эр.', 1.0, ref_sec, ref_units)
+        self.assertGreater(steam_fd - ref_sec, 2.0)
+
+    def test_is_tail_clipped_and_polish_tail(self):
+        import numpy as np
+
+        sr = 24000
+        clipped_wav = np.full(sr, 0.5, dtype=np.float32)
+        clipped, tp, rem = is_tail_clipped(clipped_wav, sr)
+        self.assertTrue(clipped)
+        self.assertGreater(tp, 0.5)
+        self.assertLess(rem, 10.0)
+
+        # Speech decaying to a quiet final consonant (0.008) followed by 250ms silence
+        clean_wav = np.zeros(sr, dtype=np.float32)
+        clean_wav[: int(sr * 0.7)] = 0.8
+        clean_wav[int(sr * 0.7) : int(sr * 0.75)] = 0.008
+        clipped2, tp2, rem2 = is_tail_clipped(clean_wav, sr)
+        self.assertFalse(clipped2)
+        self.assertLess(tp2, 0.045)
+        self.assertGreater(rem2, 200.0)
+
+        # Quiet -30 dB breath/room-tone tail (0.025) to the end must not trigger false clip retry
+        breath_wav = np.zeros(sr, dtype=np.float32)
+        breath_wav[: int(sr * 0.7)] = 0.9
+        breath_wav[int(sr * 0.7) :] = 0.025
+        clipped3, tp3, _rem3 = is_tail_clipped(breath_wav, sr)
+        self.assertFalse(clipped3)
+        self.assertLess(tp3, 0.045)
+
+        polished = polish_tail(clean_wav, sr, end_pause_ms=300)
+        # Must preserve quiet 0.008 consonant (up to 0.75s) + 0.20s release + 0.30s pause = 1.25s
+        self.assertGreaterEqual(len(polished), int(sr * 1.20))
+
+    def test_steam_pronunciation_rule(self):
+        self.assertIn('Стим', prepare_text('Steam запущен, сэр.', 'ru'))
 
 
 if __name__ == '__main__':

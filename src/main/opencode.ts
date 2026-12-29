@@ -549,6 +549,8 @@ export class Opencode extends EventEmitter {
   /** true when the last turn ended because the user stopped it (so nothing should auto-continue it) */
   aborted = false
   private limitReported = false
+  private turnSeq = 0
+  private sendingTurn = false
 
   /**
    * The provider refused the request and opencode is retrying. Short retries are fine; a quota (free tier used up)
@@ -569,6 +571,7 @@ export class Opencode extends EventEmitter {
   }
 
   private finishTurn() {
+    if (this.sendingTurn) return // ignore stale SSE idle events arriving while a new prompt_async is being posted
     if (!this.isBusy) return // session.status:idle and session.idle both arrive: end a turn only once
     for (const [, it] of this.items) if ((it.kind === 'assistant' || it.kind === 'thinking') && !it.done) this.upsert({ ...it, done: true })
     this.setBusy(false)
@@ -590,15 +593,24 @@ export class Opencode extends EventEmitter {
     const [providerID, ...rest] = this.getSettings().model.split('/')
     const cur = this.threads.current
     if (cur) this.threads.touch(cur.id, text.replace(/\s+/g, ' ').slice(0, 48))
+    const seq = ++this.turnSeq
+    this.sendingTurn = true
     this.lastEventAt = Date.now()
     this.setBusy(true)
     this.emit('turnStart', via)
-    await this.req('POST', `/session/${this.sessionId}/prompt_async`, {
-      agent: 'jarvis',
-      model: { providerID, modelID: rest.join('/') },
-      system,
-      parts: [{ type: 'text', text }]
-    })
+    try {
+      await this.req('POST', `/session/${this.sessionId}/prompt_async`, {
+        agent: 'jarvis',
+        model: { providerID, modelID: rest.join('/') },
+        system,
+        parts: [{ type: 'text', text }]
+      })
+    } catch (e) {
+      if (this.turnSeq === seq) this.setBusy(false)
+      throw e
+    } finally {
+      if (this.turnSeq === seq) this.sendingTurn = false
+    }
   }
 
   get lastVia() {

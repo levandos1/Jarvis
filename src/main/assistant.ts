@@ -428,11 +428,11 @@ export class Assistant extends EventEmitter implements Hub {
     const t = normalize(text)
     if (!t || t.length > 60) return false
     if (Assistant.allAcks().some((a) => phraseScore(t, a) >= 0.78)) return true
-    // Also catch partial headset/speaker echoes of the ACK we just spoke (e.g. "добрый день" or "к вашим услугам")
+    // Also catch partial headset/speaker echoes of the ACK we just spoke (never swallow single-word replies like «да»/«нет»)
     if (this.lastAck && Date.now() - this.lastAckAt < 6000) {
       const ackWords = new Set(normalize(this.lastAck).split(' ').filter(Boolean))
       const words = t.split(' ').filter(Boolean)
-      if (words.length > 0 && words.length <= ackWords.size) {
+      if (words.length >= 2 && words.length <= ackWords.size) {
         const hits = words.filter((w) => ackWords.has(w) || [...ackWords].some((a) => a.length > 3 && w.length > 3 && phraseScore(w, a) >= 0.8)).length
         if (hits / words.length >= 0.75) return true
       }
@@ -504,7 +504,7 @@ export class Assistant extends EventEmitter implements Hub {
   private stopAck() {
     const playId = this.ackGuard.interrupt()
     if (!playId) return
-    this.emit('stopPlayback')
+    this.emit('stopPlayback', playId)
     const r = this.playResolvers.get(playId)
     this.playResolvers.delete(playId)
     r?.()
@@ -599,7 +599,7 @@ export class Assistant extends EventEmitter implements Hub {
 
   private async onTranscript(text: string, lang: string, viaWake = false) {
     text = text.trim()
-    if (this.isAckEcho(text)) {
+    if (!this.askResolve && this.isAckEcho(text)) {
       // Jarvis heard his own "Yes, sir" through the speakers — not a command
       this.commandListening = true
       this.speech.listenFor(this.settings().followupSeconds)
@@ -645,6 +645,7 @@ export class Assistant extends EventEmitter implements Hub {
     this.turnErrored = false
     this.lastWasVoice = via === 'voice'
     this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
+    if (this.settings().wakeAck !== 'always') this.ackGuard.interrupt()
     if (this.speakingDepth > 0) this.stopSpeaking()
     if (this.opencode.isBusy) {
       this.mcp.computer.cancel() // a new request supersedes the running one: drop any queued clicks/keys
@@ -1481,8 +1482,22 @@ function wavMillis(wav: Buffer): number {
   if (wav.toString('ascii', 0, 3) === 'ID3' || (wav[0] === 0xff && (wav[1] & 0xe0) === 0xe0)) return Math.round((wav.length / 8000) * 1000)
   try {
     const rate = wav.readUInt32LE(24)
-    const bytes = wav.readUInt32LE(40) || wav.length - 44
-    return Math.round((bytes / 2 / rate) * 1000)
+    const byteRate = wav.readUInt32LE(28) || rate * 2
+    let dataBytes = 0
+    if (wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE') {
+      let off = 12
+      while (off + 8 <= wav.length) {
+        const id = wav.toString('ascii', off, off + 4)
+        const size = wav.readUInt32LE(off + 4)
+        if (id === 'data') {
+          dataBytes = size || wav.length - (off + 8)
+          break
+        }
+        off += 8 + size + (size & 1)
+      }
+    }
+    const bytes = dataBytes || wav.readUInt32LE(40) || Math.max(0, wav.length - 44)
+    return byteRate > 0 ? Math.round((bytes / byteRate) * 1000) : 8000
   } catch {
     return 8000
   }

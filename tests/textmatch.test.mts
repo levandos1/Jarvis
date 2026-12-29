@@ -3,22 +3,39 @@ import assert from 'node:assert/strict'
 import { findWake, stripWake, looseWakeGate, phraseScore, normalize } from '../src/shared/textmatch.ts'
 import { speakable, splitSentences, detectLang } from '../src/main/tts.ts'
 
-const ALIASES = ['джарвис', 'jarvis', 'джарви', 'джави', 'жарви']
+const ALIASES = ['джарвис', 'jarvis', 'жарвис', 'джарви', 'джави', 'жарви', 'джарвиз', 'джервис', 'джарвес', 'джарльс', 'джаральс', 'джарис', 'джарас', 'джеарвис', 'джеарис', 'джералс']
 
 test('wake word: accepts the common spellings', () => {
-  for (const t of ['джарвис открой ютуб', 'Жарвис, привет', 'эй джарвис', 'Jarvis, open chrome', 'джар вис включи свет', 'Дервис, открой калькулятор', 'Джави, что ты умеешь', 'Jarvis.', 'jarvis']) {
+  for (const t of [
+    'джарвис открой ютуб',
+    'Жарвис, привет',
+    'эй джарвис',
+    'Jarvis, open chrome',
+    'джар вис включи свет',
+    'Дервис, открой калькулятор',
+    'Джави, что ты умеешь',
+    'Jarvis.',
+    'jarvis',
+    'Джеарльс, расскажи какую-нибудь историю',
+    'Джеаральс, расскажи какую-нибудь историю.',
+    'Джаральс',
+    'Джарльз, привет',
+    'Джеарис, расскажи какую-нибудь историю',
+    'Джарас.'
+  ]) {
     assert.ok(findWake(t, ALIASES), `should wake on: ${t}`)
   }
 })
 
 test('wake word: ignores ordinary speech', () => {
-  for (const t of ['привет мир', 'сервис открой', 'чарльз открой', 'что у нас на обед', 'open the door']) {
+  for (const t of ['привет мир', 'сервис открой', 'чарльз открой', 'геральт открой', 'давай пока', 'что у нас на обед', 'open the door']) {
     assert.equal(findWake(t, ALIASES), null, `should NOT wake on: ${t}`)
   }
 })
 
 test('stripWake removes the name and greeting and keeps the command', () => {
   assert.equal(stripWake('Джарвис, открой браузер и найди погоду', ALIASES).command, 'открой браузер и найди погоду')
+  assert.equal(stripWake('Джеарльс, расскажи какую-нибудь историю', ALIASES).command, 'расскажи какую-нибудь историю')
   assert.equal(stripWake('Jarvis, open chrome', ALIASES).command, 'open chrome')
   assert.equal(stripWake('эй джарвис', ALIASES).command, '')
 })
@@ -26,7 +43,11 @@ test('stripWake removes the name and greeting and keeps the command', () => {
 test('loose gate is forgiving enough for the streaming recogniser', () => {
   assert.ok(looseWakeGate('джаве открой', ALIASES))
   assert.ok(looseWakeGate('жаррис', ALIASES))
+  assert.ok(looseWakeGate('джерал', ALIASES))
+  assert.ok(looseWakeGate('дервис открой', ALIASES))
   assert.ok(!looseWakeGate('привет как дела', ALIASES))
+  assert.ok(!looseWakeGate('давай пока', ALIASES))
+  assert.ok(!looseWakeGate('сервис открой', ALIASES))
 })
 
 test('phrase matching for routine triggers', () => {

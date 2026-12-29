@@ -1,7 +1,11 @@
-import { spawnSync } from 'child_process'
+import { execFile, spawnSync } from 'child_process'
 import { existsSync, readdirSync, statSync } from 'fs'
+import { readdir, stat } from 'fs/promises'
 import { join } from 'path'
+import { promisify } from 'util'
 import type { PythonCandidate, PythonStatus } from '../shared/types'
+
+const execFileAsync = promisify(execFile)
 
 export const PYTHON_MIN_MINOR = 10
 export const PYTHON_MAX_MINOR = 12
@@ -206,5 +210,93 @@ export function detectPython(base: string, opts?: { includeDev?: boolean; devVoi
     const c = probeExecutable(t.path, t.source)
     if (c) candidates.push(c)
   }
+  return evaluatePythonCandidates(candidates)
+}
+
+async function scanPortablePythonAsync(root: string, maxDepth = 2): Promise<string[]> {
+  const out: string[] = []
+  if (!existsSync(root)) return out
+  const walk = async (dir: string, depth: number) => {
+    let entries: string[]
+    try {
+      entries = await readdir(dir)
+    } catch {
+      return
+    }
+    for (const name of entries) {
+      const full = join(dir, name)
+      try {
+        const st = await stat(full)
+        if (st.isFile() && name.toLowerCase() === 'python.exe') {
+          out.push(full)
+        } else if (st.isDirectory() && depth < maxDepth) {
+          await walk(full, depth + 1)
+        }
+      } catch {}
+    }
+  }
+  await walk(root, 0)
+  return out
+}
+
+async function probeExecutableAsync(exe: string, source: PythonCandidate['source']): Promise<PythonCandidate | null> {
+  if (!exe || WINDOWS_APPS_RE.test(exe) || !existsSync(exe)) return null
+  try {
+    const { stdout } = await execFileAsync(
+      exe,
+      ['-c', 'import sys, platform; print(f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}|{platform.architecture()[0]}|{platform.machine()}")'],
+      { timeout: 3000, windowsHide: true, encoding: 'utf8' }
+    )
+    if (!stdout) return null
+    const line = stdout.trim().split(/\r?\n/).pop() || ''
+    const [verRaw = '', bitsRaw = '', machRaw = ''] = line.split('|')
+    const parsed = parsePythonVersion(verRaw)
+    if (!parsed) return null
+    let arch: PythonCandidate['arch'] = 'unknown'
+    if (bitsRaw === '64bit' && /amd64|x86_64|x64/i.test(machRaw)) arch = 'x64'
+    else if (/arm64|aarch64/i.test(machRaw)) arch = 'arm64'
+    else if (bitsRaw === '32bit') arch = 'x86'
+    return { path: exe, ...parsed, arch, source }
+  } catch {
+    return null
+  }
+}
+
+/** Non-blocking variant of detectPython so startup and settings checks never stall the main process. */
+export async function detectPythonAsync(base: string, opts?: { includeDev?: boolean; devVoiceDir?: string }): Promise<PythonStatus> {
+  const targets: { path: string; source: PythonCandidate['source'] }[] = []
+  const seen = new Set<string>()
+  const add = (p: string, source: PythonCandidate['source']) => {
+    const trimmed = p.trim()
+    if (!trimmed || WINDOWS_APPS_RE.test(trimmed)) return
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    targets.push({ path: trimmed, source })
+  }
+
+  add(join(base, 'clone', 'venv', 'Scripts', 'python.exe'), 'jarvis-venv')
+  for (const p of await scanPortablePythonAsync(join(base, 'clone', '.python'))) add(p, 'jarvis-portable')
+
+  if (opts?.includeDev && opts?.devVoiceDir) {
+    add(join(opts.devVoiceDir, '.venv', 'Scripts', 'python.exe'), 'jarvis-venv')
+    for (const p of await scanPortablePythonAsync(join(opts.devVoiceDir, '.python'))) add(p, 'jarvis-portable')
+  }
+
+  const [pyOut, wherePy, wherePy3] = await Promise.all([
+    execFileAsync('py', ['-0p'], { timeout: 3000, windowsHide: true, encoding: 'utf8' }).then((r) => r.stdout || '', () => ''),
+    execFileAsync('where.exe', ['python'], { timeout: 3000, windowsHide: true, encoding: 'utf8' }).then((r) => r.stdout || '', () => ''),
+    execFileAsync('where.exe', ['python3'], { timeout: 3000, windowsHide: true, encoding: 'utf8' }).then((r) => r.stdout || '', () => '')
+  ])
+  for (const p of parsePyLauncherOutput(pyOut)) add(p, 'system-py')
+  for (const out of [wherePy, wherePy3]) {
+    for (const line of out.split(/\r?\n/)) {
+      const p = line.trim()
+      if (p.toLowerCase().endsWith('.exe')) add(p, 'system-path')
+    }
+  }
+
+  const results = await Promise.all(targets.map((t) => probeExecutableAsync(t.path, t.source)))
+  const candidates = results.filter((c): c is PythonCandidate => c !== null)
   return evaluatePythonCandidates(candidates)
 }

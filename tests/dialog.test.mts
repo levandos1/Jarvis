@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JARVIS_PROMPT } from '../src/main/agent-prompt.ts'
 import {
+  isCommandNoise
+} from '../src/main/speech/asr.ts'
+import {
   UtteranceEndpointer,
   isQuietFrame,
   utteranceCapMs,
@@ -189,6 +192,24 @@ test('echo filter: drops own response echo but keeps short and new user replies'
   assert.equal(isSpeechEcho('дальше', spoken, 500), false)
   assert.equal(isSpeechEcho('а завтра какая погода', spoken, 500), false)
   assert.equal(isSpeechEcho('в комнате двадцать два градуса', spoken, 6000), false)
+
+  // Unordered words scattered far apart inside a long spoken reply must NOT be dropped as echo
+  const longSpoken = appendSpokenHistory('', 'Хорошо, я могу рассказать ещё одну короткую историю о старом маяке на севере. Сегодня тихо, и море спокойно, а завтра ожидаются осадки. Как скажете, сэр.')
+  assert.equal(isSpeechEcho('еще историю', longSpoken, 1000), false)
+  assert.equal(isSpeechEcho('как дела', longSpoken, 1000), false)
+})
+
+test('command noise filter ignores punctuation and single-letter artifacts', () => {
+  assert.equal(isCommandNoise(''), true)
+  assert.equal(isCommandNoise('.'), true)
+  assert.equal(isCommandNoise('Д.'), true)
+  assert.equal(isCommandNoise('А.'), true)
+  assert.equal(isCommandNoise('П'), true)
+  assert.equal(isCommandNoise('да'), false)
+  assert.equal(isCommandNoise('1'), false)
+  assert.equal(isCommandNoise('50'), false)
+  assert.equal(isCommandNoise('стоп'), false)
+  assert.equal(isCommandNoise('открой стим'), false)
 })
 
 test('prompt: instructs jarvis_say to spell Russian numbers as inflected words', () => {

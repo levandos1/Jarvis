@@ -233,28 +233,72 @@ def prepare_text(text: str, lang: str) -> str:
     return t
 
 
-def estimate_fix_duration(gen_text: str, speed: float, ref_sec: float, ref_text_bytes: int) -> float:
-    """Compute F5-TTS fix_duration (ref_sec + gen_sec) with pause and tail headroom.
+_CYR_LETTER_RE = re.compile(r'[а-яА-ЯёЁ]')
+_LAT_ACRONYM_RE = re.compile(r'\b[A-Z]{2,5}\b')
+_LAT_LETTER_RE = re.compile(r'[a-zA-Z]')
+_DIGIT_RE = re.compile(r'\d')
+_WS_RE = re.compile(r'\s+')
 
-    F5-TTS computes duration strictly from UTF-8 byte ratio with zero trailing margin,
-    so punctuation pauses or slight pacing variance cause it to cut off the last syllable.
+
+def phonetic_units(text: str) -> float:
+    """Estimate spoken length in phonetic units, ignoring '+' stress marks and weighting Latin/acronyms fairly."""
+    clean = text.replace('+', '').strip()
+    if not clean:
+        return 1.0
+    acronym_letters = 0
+
+    def _strip_acronym(m: re.Match[str]) -> str:
+        nonlocal acronym_letters
+        acronym_letters += len(m.group(0))
+        return ''
+
+    rest = _LAT_ACRONYM_RE.sub(_strip_acronym, clean)
+    cyr = len(_CYR_LETTER_RE.findall(rest))
+    lat = len(_LAT_LETTER_RE.findall(rest))
+    digits = len(_DIGIT_RE.findall(rest))
+    spaces = len(_WS_RE.findall(clean))
+    return max(1.0, cyr * 1.0 + lat * 1.15 + acronym_letters * 2.1 + digits * 1.5 + spaces * 0.35)
+
+
+def estimate_fix_duration(gen_text: str, speed: float, ref_sec: float, ref_units: float) -> float:
+    """Compute F5-TTS fix_duration (ref_sec + gen_sec) using phonetic units with leading/trailing headroom.
+
+    F5-TTS inserts ~0.45s pause after ref_audio and computes duration from UTF-8 byte ratio with zero
+    trailing margin, which halves duration for Latin words and cuts off the last syllable.
     """
-    gen_bytes = len(gen_text.encode('utf-8'))
-    base = (ref_sec / ref_text_bytes) * gen_bytes / speed
-    # Account for acoustic pauses on internal punctuation (excluding the final char)
+    gen_units = phonetic_units(gen_text)
+    base = (ref_sec / max(1.0, ref_units)) * gen_units * 1.08 / speed
     inner = gen_text[:-1] if len(gen_text) > 1 else ''
     pause_sec = (
-        inner.count(',') * 0.10
-        + (inner.count(';') + inner.count(':') + inner.count('—') + inner.count(' - ')) * 0.16
-        + len(re.findall(r'[.!?…]+', inner)) * 0.22
+        inner.count(',') * 0.14
+        + (inner.count(';') + inner.count(':') + inner.count('—') + inner.count(' - ')) * 0.22
+        + len(re.findall(r'[.!?…]+', inner)) * 0.30
     )
-    # Give 0.60s tail headroom so the last word decays naturally, and 0.9s minimum speech
-    gen_sec = max(0.9, base + pause_sec + 0.60)
+    # 0.45s leading sentence-boundary pause + 0.55s trailing decay headroom = 1.00s
+    gen_sec = max(1.4, base + pause_sec + 1.00)
     return ref_sec + gen_sec
 
 
+def is_tail_clipped(wav, sr: int) -> tuple[bool, float, float]:
+    """Detect abrupt tail truncation by checking normalized energy in the last 80ms and silence margin."""
+    import numpy as np
+
+    arr = np.asarray(wav, dtype=np.float32).squeeze()
+    if arr.size == 0:
+        return False, 0.0, 999.0
+    peak = float(np.abs(arr).max())
+    if peak <= 1e-4:
+        return False, 0.0, 999.0
+    wn = arr * (0.90 / peak)
+    tail_n = max(1, int(sr * 0.08))
+    tail_peak = float(np.abs(wn[-tail_n:]).max())
+    idx = np.flatnonzero(np.abs(wn) > 0.040)
+    rem_ms = (wn.size - int(idx[-1])) / sr * 1000.0 if idx.size else 999.0
+    return (tail_peak > 0.045 or rem_ms < 40.0), tail_peak, rem_ms
+
+
 def polish_tail(wav, sr: int, end_pause_ms: int = 300):
-    """Peak-normalize, trim excessive trailing dead air (keeping 120ms tail), fade out cleanly, add natural pause."""
+    """Peak-normalize, trim excessive trailing dead air (keeping 200ms tail), fade out cleanly, add natural pause."""
     import numpy as np
 
     wav = np.asarray(wav, dtype=np.float32).squeeze()
@@ -263,14 +307,14 @@ def polish_tail(wav, sr: int, end_pause_ms: int = 300):
     peak = float(np.abs(wav).max())
     if peak > 1e-4:
         wav = wav * (0.90 / peak)
-    # Trim only true dead air at the tail while keeping 120 ms of natural release after the last sound
-    thresh = 0.012
+    # Trim only true dead air while keeping 200 ms of natural release for quiet final consonants (-сь, -ть, -к, -х)
+    thresh = 0.006
     idx = np.flatnonzero(np.abs(wav) > thresh)
     if idx.size > 0:
-        keep_end = min(wav.size, int(idx[-1]) + int(sr * 0.12))
+        keep_end = min(wav.size, int(idx[-1]) + int(sr * 0.20))
         wav = wav[:keep_end]
-    # Short 25 ms fade-out prevents clicks / hard cutoffs
-    fade_n = min(int(sr * 0.025), wav.size)
+    # Smooth 30 ms fade-out prevents clicks / hard cutoffs
+    fade_n = min(int(sr * 0.030), wav.size)
     if fade_n > 0:
         wav = wav.copy()
         wav[-fade_n:] *= np.linspace(1.0, 0.0, fade_n, dtype=np.float32)
@@ -368,11 +412,11 @@ def main() -> None:
     t0 = time.time()
     f5 = F5TTS(model='F5TTS_v1_Base', ckpt_file=CKPT, vocab_file=VOCAB, device=device)
 
-    # Cache processed reference duration & text byte length for accurate F5-TTS duration estimation
+    # Cache processed reference duration & phonetic unit length for accurate F5-TTS duration estimation
     _proc_ref_path, _proc_ref_text = preprocess_ref_audio_text(ref_file, ref_text)
     _ref_wav_info = sf.info(_proc_ref_path)
     ref_sec = float(_ref_wav_info.duration)
-    ref_text_bytes = max(1, len(_proc_ref_text.encode('utf-8')))
+    ref_units = phonetic_units(_proc_ref_text)
 
     # Warm up CUDA kernels + cache preprocessed reference audio so the first real utterance is fast
     with torch.no_grad():
@@ -422,7 +466,7 @@ def main() -> None:
                 ckey = (raw_text, lang, round(speed, 2))
                 data = cache.get(ckey)
                 if data is None:
-                    fix_dur = estimate_fix_duration(gen_text, speed, ref_sec, ref_text_bytes)
+                    fix_dur = estimate_fix_duration(gen_text, speed, ref_sec, ref_units)
                     with lock, torch.no_grad():
                         wav, sr, _ = f5.infer(
                             ref_file=ref_file,
@@ -433,6 +477,22 @@ def main() -> None:
                             fix_duration=fix_dur,
                             seed=42,
                         )
+                        clipped, tp, rem = is_tail_clipped(wav, sr)
+                        if clipped:
+                            gen_sec = fix_dur - ref_sec
+                            fix_dur_retry = fix_dur + max(0.95, gen_sec * 0.16)
+                            wav2, sr2, _ = f5.infer(
+                                ref_file=ref_file,
+                                ref_text=ref_text,
+                                gen_text=gen_text,
+                                nfe_step=args.nfe,
+                                speed=speed,
+                                fix_duration=fix_dur_retry,
+                                seed=42,
+                            )
+                            _clipped2, tp2, rem2 = is_tail_clipped(wav2, sr2)
+                            if tp2 < tp or (abs(tp2 - tp) < 1e-6 and rem2 > rem):
+                                wav, sr = wav2, sr2
                     wav = polish_tail(wav, sr, end_pause_ms=160 if is_clause else 300)
                     buf = io.BytesIO()
                     sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')

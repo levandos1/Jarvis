@@ -56,7 +56,7 @@ export function translitToCyrillic(s: string): string {
 /** Collapse near-identical sounds so Russian ASR variants ("жарвис"/"джарвис"/"ярвис") compare as close. */
 function phonetic(s: string): string {
   return translitToCyrillic(s)
-    .replace(/^(дж|ч|д|г|я)(?=[аеиоуэяы])/, 'ж')
+    .replace(/^(дж|д|я)(?=[аеиоуэяы])/, 'ж')
     .replace(/дж/g, 'ж')
     .replace(/[ъь]/g, '')
     .replace(/з/g, 'с')
@@ -121,7 +121,7 @@ export function findWake(text: string, aliases: string[], sensitivity = 0.6, max
       // the recogniser sometimes glues the wake word to the next word or splits it ("джар вис")
       if (aTokens.length === 1 && i + 1 < tokens.length) {
         const ms = similarity(tokens[i] + tokens[i + 1], aTokens[0])
-        if (ms >= threshold && ms > score && ms > (best?.score ?? 0) && onsetOk(tokens[i] + tokens[i + 1], aliases[0] ? aTokens[0] : '', ms)) {
+        if (ms >= threshold && ms > score && ms > (best?.score ?? 0) && onsetOk(tokens[i] + tokens[i + 1], aTokens[0], ms)) {
           best = { consumed: i + 2, alias, score: ms }
           continue
         }
@@ -135,8 +135,8 @@ export function findWake(text: string, aliases: string[], sensitivity = 0.6, max
 }
 
 /** Removes the wake phrase (+ leading greeting) from a transcript, returns the remaining command. */
-export function stripWake(text: string, aliases: string[], sensitivity = 0.6, thresholdOverride?: number): { command: string; hit: WakeHit | null } {
-  const hit = findWake(text, aliases, sensitivity, 4, thresholdOverride)
+export function stripWake(text: string, aliases: string[], sensitivity = 0.6, thresholdOverride?: number, maxLead = 4): { command: string; hit: WakeHit | null } {
+  const hit = findWake(text, aliases, sensitivity, maxLead, thresholdOverride)
   if (!hit) return { command: text.trim(), hit: null }
   const raw = text.trim().split(/\s+/)
   let rest = raw.slice(hit.consumed)
@@ -167,11 +167,12 @@ export function phraseScore(spoken: string, trigger: string): number {
 export function looseWakeGate(text: string, aliases: string[]): boolean {
   const tokens = normalize(text).split(' ').filter(Boolean).slice(0, 3)
   for (const t of tokens) {
+    const pt = phonetic(t)
     for (const a of aliases) {
-      if (t.length >= 4 && similarity(t, a) >= 0.6) return true
+      if (t.length >= 4 && pt[0] === phonetic(a)[0] && similarity(t, a) >= 0.72) return true
     }
-    // "ча", "чав", "джав", "жарв" ... : sibilant onset + v
-    if (/^(дж|ж|ч|я|д)[аеиуояы]?[рв]/.test(t) && t.length <= 8) return true
+    // Accept Jarvis-like onsets ("джаве", "жаррис", "джерал", "дервис") without false-firing on "давай".
+    if (/^(?:(?:дж|ж)[аеиуояы]?[рв]|(?:д|я)[аеия]р)/.test(t) && t.length <= 8) return true
   }
   return false
 }

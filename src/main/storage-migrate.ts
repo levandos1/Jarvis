@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'fs'
+import { lstat, readdir } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
@@ -151,6 +152,124 @@ export function measureAppFolderBytes(appDir: string, dataDir: string, configDir
         if (st.isFile()) dataBytes += st.size
         else if (st.isDirectory()) dataBytes += sumDirBytes(full, false)
       } catch {}
+    }
+  }
+  return appBytes + dataBytes
+}
+
+const ASYNC_STAT_BATCH = 64
+
+async function sumDirBytesAsync(dir: string, skipTopLevel: boolean): Promise<number> {
+  let total = 0
+  const stack: { dir: string; top: boolean }[] = [{ dir, top: skipTopLevel }]
+  let ops = 0
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    let entries
+    try {
+      entries = await readdir(cur.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const files: string[] = []
+    for (const ent of entries) {
+      if (cur.top && TRANSIENT_TOP_LEVEL.has(ent.name.toLowerCase())) continue
+      if (ent.isSymbolicLink()) continue
+      const full = join(cur.dir, ent.name)
+      if (ent.isDirectory()) stack.push({ dir: full, top: false })
+      else if (ent.isFile()) files.push(full)
+    }
+    for (let i = 0; i < files.length; i += ASYNC_STAT_BATCH) {
+      const batch = files.slice(i, i + ASYNC_STAT_BATCH)
+      const sizes = await Promise.all(
+        batch.map(async (f) => {
+          try {
+            const st = await lstat(f)
+            return st.isSymbolicLink() || !st.isFile() ? 0 : st.size
+          } catch {
+            return 0
+          }
+        })
+      )
+      for (const sz of sizes) total += sz
+      ops++
+      if (ops % 4 === 0) await new Promise<void>((r) => setImmediate(r))
+    }
+  }
+  return total
+}
+
+async function sumDirExcludingAsync(dir: string, skipAbs?: string): Promise<number> {
+  let total = 0
+  const skipNorm = skipAbs?.toLowerCase().replace(/[\\/]+$/, '')
+  const stack: string[] = [dir]
+  let ops = 0
+  while (stack.length > 0) {
+    const cur = stack.pop()!
+    let entries
+    try {
+      entries = await readdir(cur, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    const files: string[] = []
+    for (const ent of entries) {
+      const full = join(cur, ent.name)
+      if (skipNorm && full.toLowerCase().replace(/[\\/]+$/, '') === skipNorm) continue
+      if (ent.isSymbolicLink()) continue
+      if (ent.isDirectory()) stack.push(full)
+      else if (ent.isFile()) files.push(full)
+    }
+    for (let i = 0; i < files.length; i += ASYNC_STAT_BATCH) {
+      const batch = files.slice(i, i + ASYNC_STAT_BATCH)
+      const sizes = await Promise.all(
+        batch.map(async (f) => {
+          try {
+            const st = await lstat(f)
+            return st.isSymbolicLink() || !st.isFile() ? 0 : st.size
+          } catch {
+            return 0
+          }
+        })
+      )
+      for (const sz of sizes) total += sz
+      ops++
+      if (ops % 4 === 0) await new Promise<void>((r) => setImmediate(r))
+    }
+  }
+  return total
+}
+
+/** Non-blocking variant of measureAppFolderBytes so large portable/venv folders never freeze the Electron main loop. */
+export async function measureAppFolderBytesAsync(appDir: string, dataDir: string, configDir?: string): Promise<number> {
+  const skipData = isSubPath(appDir, dataDir) ? dataDir : undefined
+  const appBytes = await sumDirExcludingAsync(appDir, skipData)
+  if (configDir && samePath(dataDir, configDir)) {
+    const [modelsBytes, cloneBytes] = await Promise.all([
+      sumDirBytesAsync(join(dataDir, 'models'), false),
+      sumDirBytesAsync(join(dataDir, 'clone'), false)
+    ])
+    return appBytes + modelsBytes + cloneBytes
+  }
+  let dataBytes = 0
+  let entries
+  try {
+    entries = await readdir(dataDir, { withFileTypes: true })
+  } catch {
+    return appBytes
+  }
+  for (const ent of entries) {
+    const lower = ent.name.toLowerCase()
+    if (TRANSIENT_TOP_LEVEL.has(lower) || CONFIG_ITEMS_LOWER.has(lower)) continue
+    if (ent.isSymbolicLink()) continue
+    const full = join(dataDir, ent.name)
+    if (ent.isFile()) {
+      try {
+        const st = await lstat(full)
+        if (!st.isSymbolicLink() && st.isFile()) dataBytes += st.size
+      } catch {}
+    } else if (ent.isDirectory()) {
+      dataBytes += await sumDirBytesAsync(full, false)
     }
   }
   return appBytes + dataBytes

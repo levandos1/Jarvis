@@ -39,8 +39,8 @@ test('normalizeNumbersRu handles percents, ranges, and time', () => {
 })
 
 test('preparePiperRuText applies pronunciation rules without plus and strips stray stress marks', () => {
-  const out = preparePiperRuText('Jarvis, Python, VRAM, API, Wi-Fi, RAM, GitHub')
-  assert.equal(out, 'Джарвис, Пайтон, видеопамять, эй-пи-ай, вай-фай, оперативная память, ГитХаб')
+  const out = preparePiperRuText('Jarvis, Python, VRAM, API, Wi-Fi, RAM, GitHub, Steam, VS Code, Bluetooth, VPN')
+  assert.equal(out, 'Джарвис, Пайтон, видеопамять, эй-пи-ай, вай-фай, оперативная память, ГитХаб, Стим, Ви-Эс Код, Блютуз, ви-пи-эн')
   assert.equal(out.includes('+'), false)
 
   const stripped = preparePiperRuText('В старом з+амке висит зам+ок, +очень тихо')

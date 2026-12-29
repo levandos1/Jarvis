@@ -31,7 +31,22 @@ export const RU_PRONUNCIATION_MAP: Record<string, string> = {
   OpenAI: 'ОупенЭйАй',
   OK: 'окей',
   ok: 'окей',
-  'Wi-Fi': 'вай-фай'
+  'Wi-Fi': 'вай-фай',
+  Steam: 'Стим',
+  'VS Code': 'Ви-Эс Код',
+  Firefox: 'Файрфокс',
+  Edge: 'Эдж',
+  WhatsApp: 'Вотсап',
+  Notion: 'Ноушен',
+  Obsidian: 'Обсидиан',
+  Excel: 'Эксель',
+  Word: 'Ворд',
+  PowerPoint: 'ПауэрПоинт',
+  Bluetooth: 'Блютуз',
+  ChatGPT: 'Чат-Джи-Пи-Ти',
+  Claude: 'Клод',
+  Gemini: 'Джемини',
+  VPN: 'ви-пи-эн'
 }
 
 const PRONUNCIATION_REGEX = new RegExp(

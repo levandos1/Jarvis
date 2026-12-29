@@ -5,9 +5,9 @@ import { IPC, type PythonStatus, type Settings, type SetupProgress, type Storage
 import { Assistant } from './assistant'
 import { configDir, dataDir, setDataDir } from './store'
 import { listAssets, installAsset } from './models'
-import { detectPython } from './python-check'
+import { detectPythonAsync } from './python-check'
 import { migratePortableConfigsToAppData, normalizeTargetAppDir, resolveConfigDir, resolveStoragePath, validateAppMoveTarget } from './storage'
-import { getDriveFreeBytes, measureAppFolderBytes, migrateAppFolder, spawnPostQuitAppMoveFinish } from './storage-migrate'
+import { getDriveFreeBytes, measureAppFolderBytesAsync, migrateAppFolder, spawnPostQuitAppMoveFinish } from './storage-migrate'
 import { rendererUrl, preloadPath, resourcePath } from './paths'
 import { initLogging, logDir } from './log'
 import { Updater } from './updater'
@@ -273,14 +273,21 @@ function buildTray() {
     ])
   tray.setContextMenu(menu())
   tray.on('click', showMain)
-  assistant.settingsStore.on('change', () => tray?.setContextMenu(menu()))
+  let lastTrayWake = assistant.settings().wakeEnabled
+  assistant.settingsStore.on('change', () => {
+    const curWake = assistant.settings().wakeEnabled
+    if (curWake === lastTrayWake) return
+    lastTrayWake = curWake
+    tray?.setContextMenu(menu())
+  })
 }
 
 function applySettings(patch: Partial<Settings>) {
   const before = assistant.settings()
   const next = assistant.settingsStore.set(patch)
   broadcast(IPC.settingsChanged, next)
-  if ((patch.sttModel && patch.sttModel !== before.sttModel) || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'sttLanguage' in patch) assistant.speech.updateConfig()
+  const reloadAsr = (patch.sttModel !== undefined && patch.sttModel !== before.sttModel) || (patch.sttLanguage !== undefined && patch.sttLanguage !== before.sttLanguage)
+  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch) assistant.speech.updateConfig({ reloadAsr })
   if (patch.apiKey !== undefined && patch.apiKey !== before.apiKey) void assistant.opencode.applyAuth().then(() => assistant.opencode.listModels(true))
   if ((patch.permissionMode && patch.permissionMode !== before.permissionMode) || (patch.cwd !== undefined && patch.cwd !== before.cwd) || (patch.customProvider && JSON.stringify(patch.customProvider) !== JSON.stringify(before.customProvider)) || (patch.connectors && JSON.stringify(patch.connectors) !== JSON.stringify(before.connectors)))
     void assistant.opencode.restart()
@@ -322,12 +329,34 @@ function wireIpc() {
   ipcMain.handle(IPC.modelAssets, () => listAssets(dataDir()))
   ipcMain.handle(IPC.modelDownload, (_e, ids: string[], opts?: { allowPythonInstall?: boolean }) => installAssets(ids, 1, opts))
   ipcMain.handle('python:check', () => refreshPythonStatus())
-  ipcMain.handle('storage:info', (): StorageInfo => ({
+  let storageBytesCache: { value: number; at: number } | null = null
+  let storageBytesInflight: Promise<number> | null = null
+  const STORAGE_CACHE_TTL_MS = 60_000
+  const getUsedBytes = async (force = false): Promise<number> => {
+    if (!force && storageBytesCache && Date.now() - storageBytesCache.at < STORAGE_CACHE_TTL_MS) {
+      return storageBytesCache.value
+    }
+    if (storageBytesInflight) return storageBytesInflight
+    storageBytesInflight = measureAppFolderBytesAsync(exeDir, dataDir(), configDir())
+      .then((value) => {
+        storageBytesCache = { value, at: Date.now() }
+        return value
+      })
+      .finally(() => {
+        storageBytesInflight = null
+      })
+    return storageBytesInflight
+  }
+  invalidateStorageCache = () => {
+    storageBytesCache = null
+  }
+
+  ipcMain.handle('storage:info', async (): Promise<StorageInfo> => ({
     appDir: exeDir,
     dataDir: dataDir(),
     configDir: configDir(),
     mode: activeStorage.mode,
-    usedBytes: measureAppFolderBytes(exeDir, dataDir(), configDir()),
+    usedBytes: await getUsedBytes(),
     freeBytes: getDriveFreeBytes(exeDir),
     defaultAppData,
     isPackaged: app.isPackaged
@@ -339,7 +368,7 @@ function wireIpc() {
     })
     if (res.canceled || !res.filePaths.length) return { canceled: true }
     const targetDir = normalizeTargetAppDir(res.filePaths[0])
-    const usedBytes = measureAppFolderBytes(exeDir, dataDir(), configDir())
+    const usedBytes = await getUsedBytes()
     const freeBytes = getDriveFreeBytes(targetDir)
     const check = validateAppMoveTarget(exeDir, dataDir(), targetDir, usedBytes, freeBytes, configDir())
     return {
@@ -354,6 +383,7 @@ function wireIpc() {
     if (!app.isPackaged) throw new Error('PACKAGED_ONLY')
     if (movingStorage) throw new Error('MOVE_IN_PROGRESS')
     movingStorage = true
+    invalidateStorageCache()
     const oldDataDir = dataDir()
     const newAppDir = normalizeTargetAppDir(String(rawTargetDir))
     try {
@@ -461,11 +491,15 @@ function wireIpc() {
     toUi('noop')
     hudWin?.webContents.send(IPC.ttsPlay, { id: 'preview-' + Date.now(), wav, fx: assistant.settings().voiceFx, volume: assistant.settings().voiceVolume })
   })
+  let ocrLangsCache: string | null = null
   ipcMain.handle('ocr:langs', async () => {
+    if (ocrLangsCache !== null) return ocrLangsCache
     try {
-      return await assistant.powershell(
+      const res = await assistant.powershell(
         "Add-Type -AssemblyName System.Runtime.WindowsRuntime; [void][Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; ([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag }) -join ','"
       )
+      ocrLangsCache = res || ''
+      return ocrLangsCache
     } catch {
       return ''
     }
@@ -491,14 +525,25 @@ function wireIpc() {
 }
 
 // ---- Python compatibility check (never silently update/download Python without user consent) ----
+let invalidateStorageCache = () => {}
 let pythonStatus: PythonStatus | null = null
-function refreshPythonStatus(): PythonStatus {
-  pythonStatus = detectPython(dataDir(), {
+let pythonInflight: Promise<PythonStatus> | null = null
+function refreshPythonStatus(force = false): Promise<PythonStatus> {
+  if (!force && pythonStatus) return Promise.resolve(pythonStatus)
+  if (pythonInflight) return pythonInflight
+  pythonInflight = detectPythonAsync(dataDir(), {
     includeDev: !app.isPackaged,
     devVoiceDir: join(app.getAppPath(), 'voice')
   })
-  broadcast('python:changed', pythonStatus)
-  return pythonStatus
+    .then((st) => {
+      pythonStatus = st
+      broadcast('python:changed', st)
+      return st
+    })
+    .finally(() => {
+      pythonInflight = null
+    })
+  return pythonInflight
 }
 
 // ---- dependency installer: one queue, so the launch-time auto install and the Setup button never race ----
@@ -512,7 +557,7 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
       }
       let f5Opts: { pythonPath?: string; allowPythonInstall?: boolean } | undefined
       if (id === 'f5-jarvis-voice') {
-        const py = pythonStatus ?? refreshPythonStatus()
+        const py = pythonStatus ?? (await refreshPythonStatus(false))
         if (py.status !== 'ok' && !opts?.allowPythonInstall) {
           broadcast('python:changed', py)
           continue
@@ -535,9 +580,10 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
         }
       }
       if (installedOk) {
+        invalidateStorageCache()
         if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
         if (id === 'f5-jarvis-voice') {
-          refreshPythonStatus()
+          await refreshPythonStatus(true)
           const updated = assistant.activateCloneIfOffered()
           if (updated) broadcast(IPC.settingsChanged, updated)
         }
@@ -562,7 +608,7 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
 
 /** Downloads every required model the app is missing, without waiting for the user; retries later while offline. */
 async function autoInstall() {
-  const py = refreshPythonStatus()
+  const py = await refreshPythonStatus(false)
   const missingAll = () => listAssets(dataDir()).filter((a) => a.required && !a.installed).map((a) => a.id)
   const immediate = missingAll().filter((id) => id !== 'f5-jarvis-voice' || py.status === 'ok')
   if (!immediate.length) return
@@ -593,7 +639,7 @@ function wireAssistantEvents() {
   assistant.on('partial', (t: string) => toUi(IPC.transcript, t))
   // the HUD window also hosts the microphone and speech playback (one renderer process less)
   assistant.on('play', (req) => hudWin?.webContents.send(IPC.ttsPlay, req))
-  assistant.on('stopPlayback', () => hudWin?.webContents.send(IPC.ttsStop))
+  assistant.on('stopPlayback', (id?: string) => hudWin?.webContents.send(IPC.ttsStop, id))
   assistant.on('wake', () => hudWin?.webContents.send('audio:earcon', 'wake'))
   assistant.on('earcon', (kind: string) => hudWin?.webContents.send('audio:earcon', kind))
 }

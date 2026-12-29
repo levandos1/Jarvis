@@ -115,10 +115,13 @@ export function appendSpokenHistory(prev: string, chunk: string): string {
   return next.length > SPEECH_ECHO_MAX_BUFFER ? next.slice(-SPEECH_ECHO_MAX_BUFFER) : next
 }
 
+export const SPEECH_ECHO_RECENT_TAIL = 220
+
 export function isSpeechEcho(text: string, lastSpokenText: string, elapsedMs: number): boolean {
   if (!lastSpokenText || elapsedMs < 0 || elapsedMs > SPEECH_ECHO_WINDOW_MS) return false
   const normText = normalize(text)
-  const normSpoken = normalize(lastSpokenText)
+  const recentTail = lastSpokenText.length > SPEECH_ECHO_RECENT_TAIL ? lastSpokenText.slice(-SPEECH_ECHO_RECENT_TAIL) : lastSpokenText
+  const normSpoken = normalize(recentTail)
   if (!normText || !normSpoken) return false
   const words = normText.split(' ').filter(Boolean)
   if (words.length < SPEECH_ECHO_MIN_WORDS) {
@@ -129,22 +132,27 @@ export function isSpeechEcho(text: string, lastSpokenText: string, elapsedMs: nu
       normText.length >= SPEECH_ECHO_MIN_EXACT_CHARS
     )
   }
-  const spokenWords = new Set(normSpoken.split(' ').filter(Boolean))
-  if (words.length > spokenWords.size) return false
-  let hits = 0
-  for (const w of words) {
-    if (spokenWords.has(w)) {
-      hits++
-      continue
-    }
-    for (const sw of spokenWords) {
-      if (sw.length > 3 && w.length > 3 && phraseScore(w, sw) >= 0.8) {
-        hits++
-        break
+  const spokenWords = normSpoken.split(' ').filter(Boolean)
+  if (words.length > spokenWords.length) return false
+  const wordMatches = (a: string, b: string) => a === b || (a.length > 3 && b.length > 3 && phraseScore(a, b) >= 0.8)
+  const maxSpan = words.length + 1
+  for (let start = 0; start < spokenWords.length; start++) {
+    if (!wordMatches(words[0], spokenWords[start])) continue
+    const end = Math.min(spokenWords.length, start + maxSpan)
+    let hits = 0
+    let cursor = start
+    for (const w of words) {
+      for (let j = cursor; j < end; j++) {
+        if (wordMatches(w, spokenWords[j])) {
+          hits++
+          cursor = j + 1
+          break
+        }
       }
     }
+    if (hits / words.length >= SPEECH_ECHO_OVERLAP) return true
   }
-  return hits / words.length >= SPEECH_ECHO_OVERLAP
+  return false
 }
 
 export function isStopCommand(text: string): boolean {
