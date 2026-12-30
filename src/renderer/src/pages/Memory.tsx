@@ -47,7 +47,8 @@ export function MemoryPage() {
                   </span>
                   <button
                     className="icon-btn"
-                    title="pin"
+                    title={t('memory.pin')}
+                    aria-label={t('memory.pin')}
                     style={{ color: m.pinned ? 'var(--accent)' : undefined }}
                     onClick={() => void api.invoke(IPC.memoryPin, m.id, !m.pinned)}
                   >
@@ -55,6 +56,8 @@ export function MemoryPage() {
                   </button>
                   <button
                     className="icon-btn"
+                    title={t('memory.delete')}
+                    aria-label={t('memory.delete')}
                     onClick={() => void api.invoke(IPC.memoryDelete, m.id)}
                   >
                     <Trash2 size={15} />

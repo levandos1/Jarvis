@@ -3,7 +3,7 @@ import { app, screen } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { spawn } from 'child_process'
-import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, Settings, ToolEvent } from '../shared/types'
+import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, Settings, ToolEvent } from '../shared/types'
 import { phraseScore, normalize } from '../shared/textmatch'
 import { SettingsStore, MemoryStore, RoutineStore, ThreadStore, dataDir } from './store'
 import { Opencode } from './opencode'
@@ -25,6 +25,9 @@ import {
   resolvePostSpeechAction,
   shouldPlaySleepEarcon
 } from './dialog'
+import { SpeechQueue, wavMillis } from './speech-queue'
+import { runRoutine as executeRoutine } from './routine-runner'
+import { toolLabel as formatToolLabel } from './tool-labels'
 
 let idSeq = 0
 const uid = () => `x${Date.now().toString(36)}${(idSeq++).toString(36)}`
@@ -34,21 +37,6 @@ export interface PlayRequest {
   wav: Buffer
   fx: boolean
   volume: number
-}
-
-interface SpeechChunk {
-  text: string
-  lang: 'ru' | 'en'
-  voice: string
-  speed: number
-  fx: boolean
-  volume: number
-  ok: boolean
-  highlights: HighlightTarget[]
-  clearHighlights: boolean
-  epoch: number
-  wav?: Promise<Buffer>
-  done: () => void
 }
 
 /**
@@ -105,10 +93,7 @@ export class Assistant extends EventEmitter implements Hub {
   private ackCache = new Map<string, Buffer>()
   private lastAck = ''
   private lastAckAt = 0
-  private speechQueue: SpeechChunk[] = []
-  private speechDraining = false
-  private speechPlaying = false
-  private sayEpoch = 0
+  private speechQueue: SpeechQueue
   private askQueue: Promise<string> = Promise.resolve('')
   private askQuestion = ''
   private ackPreparing = false
@@ -137,6 +122,56 @@ export class Assistant extends EventEmitter implements Hub {
       if (st === 'ready') void this.prepareAcks()
     })
     this.mcp = new JarvisMcp(this)
+    this.speechQueue = new SpeechQueue({
+      tts: this.tts,
+      f5: this.f5,
+      uid,
+      showVoiceLoading: (lang) => this.showVoiceLoading(lang),
+      clearVoiceLoading: () => this.clearVoiceLoading(),
+      onSubtitle: (t) => {
+        this.voiceLoadingSubtitle = false
+        this.emit('subtitle', t)
+      },
+      onShowHighlights: (targets) => void this.overlay.show(targets),
+      onClearHighlights: () => this.overlay.clear(),
+      onSpoken: (t) => {
+        this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, t)
+        this.lastSpokenAt = Date.now()
+      },
+      onPlay: (wav, fx, volume) => this.play({ id: uid(), wav, fx, volume }),
+      onMuteWait: (id, ms) =>
+        new Promise<void>((r) => {
+          const t = setTimeout(() => {
+            this.playResolvers.delete(id)
+            r()
+          }, ms)
+          this.playResolvers.set(id, () => {
+            clearTimeout(t)
+            r()
+          })
+        }),
+      onDrainStart: () => {
+        this.speakingDepth++
+        this.speech.speaking(true)
+        this.setState('speaking')
+      },
+      onDrainEnd: (spokeAny, interrupted) => {
+        this.speakingDepth = Math.max(0, this.speakingDepth - 1)
+        this.lastSpeechAt = Date.now()
+        if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
+        if (this.speakingDepth === 0) {
+          this.speech.speaking(false)
+          this.emit('subtitle', '')
+          if (this.state === 'speaking') {
+            const next = resolvePostSpeechAction(this.followupContext(interrupted))
+            if (next === 'ask-listening') this.setState('listening')
+            else if (next === 'thinking') this.setState('thinking')
+            else if (next === 'followup') this.openFollowup()
+            else this.setState('idle')
+          }
+        }
+      }
+    })
   }
 
   // ---------------------------------------------------------------- Hub
@@ -844,136 +879,18 @@ export class Assistant extends EventEmitter implements Hub {
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'jarvis-high' : 'ru_RU-jarvis-medium'
     const ok = s.voiceEnabled && this.tts.available(voice)
-    const fx = s.voiceFx
-    const epoch = this.sayEpoch
-
     this.lastSpeechAt = Date.now()
     this.emit('chat', { id: uid(), kind: 'say', text: clean, at: Date.now() } satisfies ChatItem)
 
-    return new Promise<void>((resolve) => {
-      for (let i = 0; i < sentences.length; i++) {
-        this.speechQueue.push({
-          text: sentences[i],
-          lang,
-          voice,
-          speed: s.voiceSpeed,
-          fx,
-          volume: s.voiceVolume,
-          ok,
-          highlights: i === 0 ? highlights : [],
-          clearHighlights: i === sentences.length - 1 && highlights.length > 0,
-          epoch,
-          done: i === sentences.length - 1 ? resolve : () => {}
-        })
-      }
-      if (!this.speechDraining) void this.drainSpeechQueue()
-      else if (this.speechPlaying) this.prefetchNext()
+    return this.speechQueue.enqueue(sentences, {
+      lang,
+      voice,
+      speed: s.voiceSpeed,
+      fx: s.voiceFx,
+      volume: s.voiceVolume,
+      ok,
+      highlights
     })
-  }
-
-  private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
-    // Never fall back to Piper while Jarvis's main voice is loading
-    if (this.tts.isF5Voice(chunk.voice) && this.f5.state !== 'ready') {
-      this.showVoiceLoading(chunk.lang)
-      try {
-        await this.f5.ensure()
-        this.clearVoiceLoading()
-      } catch (e) {
-        this.clearVoiceLoading()
-        console.warn('[tts] cloned voice failed to start:', (e as Error).message)
-        const fallback = chunk.lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
-        if (this.tts.available(fallback)) {
-          return this.tts.synth(chunk.text, fallback, chunk.speed, chunk.lang)
-        }
-        throw e
-      }
-    }
-    return this.tts.synth(chunk.text, chunk.voice, chunk.speed, chunk.lang)
-  }
-
-  private prefetchNext() {
-    const next = this.speechQueue[0]
-    if (!next || !next.ok || next.wav || next.epoch !== this.sayEpoch) return
-    next.wav = this.synthChunk(next)
-    next.wav.catch(() => {}) // prevent unhandled rejection if aborted before await
-  }
-
-  private async drainSpeechQueue() {
-    const startEpoch = this.sayEpoch
-    let spokeAny = false
-    this.speechDraining = true
-    this.speakingDepth++
-    this.speech.speaking(true)
-    this.setState('speaking')
-    try {
-      while (this.speechQueue.length > 0) {
-        const cur = this.speechQueue.shift()!
-        if (cur.epoch !== this.sayEpoch) {
-          cur.done()
-          continue
-        }
-        try {
-          if (cur.highlights.length) void this.overlay.show(cur.highlights)
-          if (!cur.ok) {
-            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
-            this.lastSpokenAt = Date.now()
-            spokeAny = true
-            this.voiceLoadingSubtitle = false
-            this.emit('subtitle', cur.text)
-            const ms = Math.min(6000, 700 + cur.text.length * 55)
-            await new Promise<void>((r) => {
-              const id = 'mute-' + uid()
-              const t = setTimeout(() => {
-                this.playResolvers.delete(id)
-                r()
-              }, ms)
-              this.playResolvers.set(id, () => {
-                clearTimeout(t)
-                r()
-              })
-            })
-          } else {
-            const wav = await (cur.wav ?? this.synthChunk(cur))
-            if (cur.epoch !== this.sayEpoch) continue
-            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
-            this.lastSpokenAt = Date.now()
-            spokeAny = true
-            this.speechPlaying = true
-            this.prefetchNext()
-            this.voiceLoadingSubtitle = false
-            this.emit('subtitle', cur.text)
-            await Promise.race([
-              this.play({ id: uid(), wav, fx: cur.fx, volume: cur.volume }),
-              new Promise((r) => setTimeout(r, wavMillis(wav) + 8000)) // audio host never reported back
-            ])
-            this.speechPlaying = false
-          }
-          if (cur.clearHighlights) setTimeout(() => this.overlay.clear(), 500)
-        } catch (e) {
-          this.speechPlaying = false
-          console.error('[tts] failed', e)
-        } finally {
-          cur.done()
-        }
-      }
-    } finally {
-      this.speechPlaying = false
-      this.speechDraining = false
-      this.speakingDepth = Math.max(0, this.speakingDepth - 1)
-      this.lastSpeechAt = Date.now()
-      if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
-      if (this.speakingDepth === 0) {
-        this.speech.speaking(false)
-        this.emit('subtitle', '')
-        if (this.state === 'speaking') {
-          const next = resolvePostSpeechAction(this.followupContext(this.sayEpoch !== startEpoch))
-          if (next === 'ask-listening') this.setState('listening')
-          else if (next === 'thinking') this.setState('thinking')
-          else if (next === 'followup') this.openFollowup()
-          else this.setState('idle')
-        }
-      }
-    }
   }
 
   private play(req: PlayRequest) {
@@ -1004,8 +921,7 @@ export class Assistant extends EventEmitter implements Hub {
 
   stopSpeaking() {
     this.ackGuard.interrupt()
-    this.sayEpoch++ // also cancels lines that are still queued
-    for (const c of this.speechQueue.splice(0)) c.done()
+    this.speechQueue.cancel()
     this.emit('stopPlayback')
     for (const [, r] of this.playResolvers) r()
     this.playResolvers.clear()
@@ -1205,81 +1121,7 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** Human-readable "what I'm doing right now" line built from the tool and its real arguments. */
   private toolLabel(name: string, t: ToolEvent, spoken = false): string {
-    const ru = this.lastLang === 'ru'
-    const i: any = t.input || {}
-    const clip = (v: unknown, n = 40) => {
-      const x = String(v ?? '').replace(/\s+/g, ' ').trim()
-      return x.length > n ? x.slice(0, n - 1) + '…' : x
-    }
-    const host = (u: unknown) => {
-      try {
-        return new URL(String(u)).host.replace(/^www\./, '')
-      } catch {
-        return clip(u, 40)
-      }
-    }
-    const app = i.app ? clip(i.app, 28) : ''
-    const q = (ru: string, en: string, arg?: string) => [arg ? `${ru}: ${arg}` : ru, arg ? `${en}: ${arg}` : en] as [string, string]
-    const map: Record<string, [string, string]> = {
-      screen: ['Читаю экран', 'Reading the screen'],
-      screenshot: ['Смотрю на экран', 'Looking at the screen'],
-      ask_screen: q('Разглядываю экран', 'Studying the screen', clip(i.question, 40)),
-      windows: ['Проверяю открытые окна', 'Checking open windows'],
-      focus_window: q('Переключаюсь на окно', 'Switching to window', clip(i.title || i.name || i.app, 30)),
-      list_apps: ['Смотрю запущенные приложения', 'Listing running apps'],
-      get_app_state: app ? [`Изучаю окно «${app}»`, `Inspecting “${app}”`] : ['Изучаю окно приложения', 'Inspecting the app window'],
-      click: i.element_index != null ? [`Нажимаю элемент №${i.element_index}${app ? ` в «${app}»` : ''}`, `Clicking element #${i.element_index}${app ? ` in “${app}”` : ''}`] : ['Нажимаю на экране', 'Clicking on screen'],
-      click_text: q('Нажимаю', 'Clicking', i.text ? `«${clip(i.text, 30)}»` : ''),
-      act: i.action === 'type' ? q('Ввожу текст', 'Typing', i.text ? `«${clip(i.text, 30)}»` : '') : ['Действую по карте экрана', 'Acting on the screen map'],
-      set_value: q('Заполняю поле', 'Filling a field', i.value ? `«${clip(i.value, 30)}»` : ''),
-      type_text: q('Печатаю', 'Typing', i.text ? `«${clip(i.text, 30)}»` : ''),
-      press_key: q('Нажимаю клавишу', 'Pressing', clip(i.key, 24)),
-      keys: q('Нажимаю', 'Pressing', clip(i.keys || i.key, 24)),
-      scroll: ['Прокручиваю', 'Scrolling'],
-      drag: ['Перетаскиваю', 'Dragging'],
-      perform_secondary_action: q('Выполняю действие', 'Performing action', clip(i.action, 24)),
-      wait: ['Жду, пока всё загрузится', 'Waiting for things to load'],
-      wait_for: q('Жду появления', 'Waiting for', i.text ? `«${clip(i.text, 30)}»` : i.window ? `«${clip(i.window, 30)}»` : ''),
-      open_app: q('Запускаю', 'Launching', clip(i.name || i.app, 30)),
-      open_url: q('Открываю сайт', 'Opening', host(i.url)),
-      highlight: ['Показываю на экране', 'Pointing it out'],
-      clipboard_get: ['Читаю буфер обмена', 'Reading the clipboard'],
-      clipboard_set: ['Копирую в буфер обмена', 'Copying to the clipboard'],
-      bash: [spoken ? 'Выполняю команду' : `Команда: ${clip(i.command, 50)}`, spoken ? 'Running a command' : `Command: ${clip(i.command, 50)}`],
-      webfetch: q('Читаю страницу', 'Reading', host(i.url)),
-      websearch: q('Ищу в интернете', 'Searching the web', clip(i.query, 40)),
-      read: q('Читаю файл', 'Reading', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      write: q('Записываю файл', 'Writing', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      edit: q('Правлю файл', 'Editing', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      glob: ['Ищу файлы', 'Searching for files'],
-      grep: q('Ищу в файлах', 'Searching files', clip(i.pattern, 30)),
-      paste: ['Вставляю текст', 'Pasting text'],
-      window_control: q(i.action === 'close' ? 'Закрываю окно' : i.action === 'minimize' ? 'Сворачиваю окно' : i.action === 'maximize' ? 'Разворачиваю окно' : 'Расставляю окно', i.action === 'close' ? 'Closing the window' : i.action === 'minimize' ? 'Minimising the window' : i.action === 'maximize' ? 'Maximising the window' : 'Arranging the window', app),
-      volume: q('Громкость', 'Volume', i.level != null ? String(i.level) + '%' : String(i.action || '')),
-      media: ['Управляю плеером', 'Controlling playback'],
-      desktop: ['Рабочий стол', 'Desktop'],
-      sequence: ['Выполняю последовательность действий', 'Running an input sequence'],
-      mouse: ['Управляю мышью', 'Using the mouse'],
-      hold_key: q('Удерживаю клавишу', 'Holding a key', clip(i.keys, 12)),
-      scroll_at: ['Прокручиваю', 'Scrolling'],
-      type: q('Печатаю', 'Typing', i.text ? `«${clip(i.text, 30)}»` : ''),
-      doc_read: q('Читаю документ', 'Reading the document', clip(String(i.path || '').split(/[\\/]/).pop(), 30)),
-      doc_create: q(i.format === 'pdf' ? 'Создаю PDF' : 'Создаю документ', i.format === 'pdf' ? 'Creating a PDF' : 'Creating a document', i.title ? `«${clip(i.title, 30)}»` : ''),
-      slides_create: q('Делаю презентацию', 'Building the presentation', i.title ? `«${clip(i.title, 30)}»` : ''),
-      doc_edit: q('Правлю документ', 'Editing the document', clip(String(i.path || '').split(/[\\/]/).pop(), 30)),
-      doc_convert: q('Конвертирую в', 'Converting to', String(i.to || '').toUpperCase()),
-      image_search: q('Ищу картинки', 'Finding images', i.query ? `«${clip(i.query, 30)}»` : ''),
-      diagram_create: ['Рисую схему', 'Drawing a diagram'],
-      remember: ['Запоминаю', 'Remembering'],
-      recall: ['Вспоминаю', 'Recalling'],
-      forget: ['Забываю', 'Forgetting'],
-      routine_save: q('Сохраняю команду', 'Saving command', clip(i.name, 30)),
-      routine_run: q('Выполняю команду', 'Running command', clip(i.name, 30))
-    }
-    const m = map[name]
-    const step = this.stepCount > 1 && !spoken ? (ru ? ` · шаг ${this.stepCount}` : ` · step ${this.stepCount}`) : ''
-    if (!m) return (ru ? `Выполняю: ${name.replace(/_/g, ' ')}` : `Running: ${name.replace(/_/g, ' ')}`) + (spoken ? '' : '…') + step
-    return (ru ? m[0] : m[1]) + (spoken ? (ru ? ', сэр.' : ', sir.') : '…') + step
+    return formatToolLabel(name, t, this.lastLang, this.stepCount, spoken)
   }
 
   /** Abort turns that went silent for too long (hung tool, lost event stream) instead of staying on "working" forever. */
@@ -1300,91 +1142,14 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   // ---------------------------------------------------------------- routines
-  async runRoutine(r: Routine): Promise<string> {
-    const log: string[] = []
-    for (const step of r.steps) {
-      try {
-        log.push(await this.runStep(step))
-      } catch (e: any) {
-        log.push(`step ${step.type} failed: ${e?.message || e}`)
-      }
-    }
-    return log.join('\n')
-  }
-
-  private async runStep(step: RoutineStep): Promise<string> {
-    const r = await this.runStepInner(step)
-    if (step.after) await new Promise((res) => setTimeout(res, Math.min(step.after!, 60000)))
-    return r
-  }
-
-  private async runStepInner(step: RoutineStep): Promise<string> {
-    const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
-    switch (step.type) {
-      case 'focus':
-        await this.win.call('focus', { title: step.target })
-        return 'focused ' + step.target
-      case 'click': {
-        let x = step.x ?? 0
-        let y = step.y ?? 0
-        if (step.text) {
-          const c = this.mcp.computer
-          let hit = c.find(step.text, await c.scan({}), true).filter((m) => m.score >= 0.7)[0]
-          if (!hit) {
-            await sleep(600)
-            hit = c.find(step.text, await c.scan({}), true).filter((m) => m.score >= 0.7)[0]
-          }
-          if (!hit) throw new Error(`"${step.text}" is not on screen`)
-          x = Math.round(hit.rect.x + hit.rect.w / 2)
-          y = Math.round(hit.rect.y + hit.rect.h / 2)
-        }
-        await this.win.call('click', { x, y, button: step.button ?? 'left', count: step.count ?? 1 })
-        return `clicked ${x},${y}`
-      }
-      case 'move':
-        await this.win.call('move', { x: step.x, y: step.y })
-        return 'moved'
-      case 'scroll': {
-        const n = Math.max(1, Math.min(60, step.amount))
-        await this.win.call('scroll', { ...(step.x !== undefined ? { x: step.x, y: step.y } : {}), dy: step.direction === 'down' ? n : step.direction === 'up' ? -n : 0, dx: step.direction === 'right' ? n : step.direction === 'left' ? -n : 0 })
-        return 'scrolled'
-      }
-      case 'hold': {
-        await this.win.call('keydown', { keys: step.keys, scan: !!step.scan })
-        try {
-          const t0 = Date.now()
-          await sleep(Math.min(400, step.ms))
-          // auto-repeat like a held physical key
-          while (Date.now() - t0 < Math.min(step.ms, 20000)) {
-            await this.win.call('keydown', { keys: step.keys, scan: !!step.scan })
-            await sleep(35)
-          }
-        } finally {
-          await this.win.call('keyup', { keys: step.keys, scan: !!step.scan }).catch(() => {})
-        }
-        return 'held ' + step.keys
-      }
-      case 'say':
-        await this.say(step.text)
-        return 'said'
-      case 'open':
-        await this.powershell(`Start-Process ${psQuote(step.target)}`)
-        return 'opened ' + step.target
-      case 'run':
-        return (await this.powershell(step.command)).slice(0, 400) || 'ran'
-      case 'keys':
-        await this.win.call('keys', { keys: step.keys, scan: !!step.scan })
-        return 'keys'
-      case 'type':
-        await this.win.call('type', { text: step.text, char_delay: step.charDelay ?? 4 })
-        return 'typed'
-      case 'wait':
-        await new Promise((r) => setTimeout(r, Math.min(step.ms, 60000)))
-        return 'waited'
-      case 'agent':
-        await this.runAgentTask(step.prompt)
-        return 'agent task done'
-    }
+  runRoutine(r: Routine): Promise<string> {
+    return executeRoutine(r, {
+      win: this.win,
+      computer: this.mcp.computer,
+      say: (text) => this.say(text),
+      powershell: (cmd) => this.powershell(cmd),
+      runAgentTask: (prompt) => this.runAgentTask(prompt)
+    })
   }
 
   private runAgentTask(prompt: string) {
@@ -1434,6 +1199,12 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   async dispose() {
+    if (this.watchdog) clearInterval(this.watchdog)
+    if (this.sttWatchdog) clearTimeout(this.sttWatchdog)
+    if (this.controlTimer) clearTimeout(this.controlTimer)
+    if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
+    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = null
+    this.speechQueue.cancel()
     this.speech.dispose()
     this.tts.dispose()
     this.f5.stop()
@@ -1441,33 +1212,5 @@ export class Assistant extends EventEmitter implements Hub {
     this.overlay.dispose()
     this.mcp.stop()
     await this.opencode?.stop()
-  }
-}
-
-function psQuote(s: string) {
-  return `'${s.replace(/'/g, "''")}'`
-}
-
-function wavMillis(wav: Buffer): number {
-  try {
-    const rate = wav.readUInt32LE(24)
-    const byteRate = wav.readUInt32LE(28) || rate * 2
-    let dataBytes = 0
-    if (wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE') {
-      let off = 12
-      while (off + 8 <= wav.length) {
-        const id = wav.toString('ascii', off, off + 4)
-        const size = wav.readUInt32LE(off + 4)
-        if (id === 'data') {
-          dataBytes = size || wav.length - (off + 8)
-          break
-        }
-        off += 8 + size + (size & 1)
-      }
-    }
-    const bytes = dataBytes || wav.readUInt32LE(40) || Math.max(0, wav.length - 44)
-    return byteRate > 0 ? Math.round((bytes / byteRate) * 1000) : 8000
-  } catch {
-    return 8000
   }
 }

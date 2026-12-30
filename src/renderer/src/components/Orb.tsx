@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { AssistantState, OrbStyle } from '@shared/types'
 import { levels } from '../api'
+import { parseHex } from '../theme'
 
 interface Props {
   state: AssistantState
@@ -12,14 +13,6 @@ interface Props {
 }
 
 type RGB = [number, number, number]
-
-const hexToRgb = (hex: string): RGB => {
-  const clean = (hex || '#38d6ff').replace('#', '').trim()
-  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6)
-  const n = parseInt(full, 16)
-  if (Number.isNaN(n)) return [56, 214, 255]
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
-}
 
 const mix = (a: RGB, b: RGB, t: number): RGB => [
   a[0] + (b[0] - a[0]) * t,
@@ -146,8 +139,10 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
       }
     }
 
+    let lastAccentStr = accentRef.current
+    let accentRgb: RGB = parseHex(lastAccentStr)
     const S = {
-      color: hexToRgb(accentRef.current) as RGB,
+      color: accentRgb as RGB,
       spin: 0.42,
       energy: 0.34,
       core: 0.94,
@@ -199,15 +194,20 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
 
     let raf = 0
     let last = performance.now()
+    const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
     const frame = (now: number) => {
-      raf = requestAnimationFrame(frame)
-      const dt = Math.min(0.05, (now - last) / 1000)
+      if (!reducedMotion && !document.hidden) raf = requestAnimationFrame(frame)
+      const dt = reducedMotion ? 0.016 : Math.min(0.05, (now - last) / 1000)
       last = now
       S.t += dt
 
+      if (accentRef.current !== lastAccentStr) {
+        lastAccentStr = accentRef.current
+        accentRgb = parseHex(lastAccentStr)
+      }
       const st = stateRef.current
-      const target = moodFor(st, hexToRgb(accentRef.current))
+      const target = moodFor(st, accentRgb)
       const k = 1 - Math.pow(0.002, dt)
       S.color = mix(S.color, target.color, k)
       S.spin += (target.spin - S.spin) * k
@@ -753,8 +753,24 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
       }
     }
 
-    raf = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(raf)
+    const onVis = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf)
+          raf = 0
+        }
+      } else if (!reducedMotion && !raf) {
+        last = performance.now()
+        raf = requestAnimationFrame(frame)
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+    if (reducedMotion) frame(performance.now())
+    else if (!document.hidden) raf = requestAnimationFrame(frame)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      if (raf) cancelAnimationFrame(raf)
+    }
   }, [size, compact, variant])
 
   return (

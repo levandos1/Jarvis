@@ -418,11 +418,11 @@ export function AssistantPage() {
           <div className="chips">
             <span className={'chip ' + (status.opencode === 'ready' || status.opencode === 'sleeping' ? 'ok' : status.opencode === 'error' ? 'bad' : 'warn')}>
               <i className="dot" />
-              agent · {settings.model.split('/')[1]}
+              {t('chip.agent')} · {settings.model.split('/')[1]}
             </span>
             <span className={'chip ' + (status.listeningForWake ? 'ok' : status.speech === 'missing-models' ? 'bad' : 'warn')}>
               <i className="dot" />
-              {status.listeningForWake ? `“${settings.wakePhrases[0] ?? 'jarvis'}”` : status.speech === 'missing-models' ? 'models missing' : 'wake off'}
+              {status.listeningForWake ? `“${settings.wakePhrases[0] ?? 'jarvis'}”` : status.speech === 'missing-models' ? t('chip.modelsMissing') : t('chip.wakeOff')}
             </span>
             {status.controlling && (
               <span className="chip warn">
@@ -432,7 +432,7 @@ export function AssistantPage() {
             )}
             <span className={'chip ' + (status.tts === 'ready' ? 'ok' : 'warn')}>
               <i className="dot" />
-              voice
+              {t('chip.voice')}
             </span>
           </div>
         </div>

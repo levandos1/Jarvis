@@ -54,8 +54,8 @@ class JsonStore<T> extends EventEmitter {
 }
 
 export class SettingsStore extends JsonStore<Settings> {
-  constructor() {
-    super(join(configDir(), 'settings.json'), { ...DEFAULT_SETTINGS })
+  constructor(dir = configDir()) {
+    super(join(dir, 'settings.json'), { ...DEFAULT_SETTINGS })
     this.data = {
       ...DEFAULT_SETTINGS,
       ...this.data,
@@ -95,8 +95,8 @@ export class SettingsStore extends JsonStore<Settings> {
 }
 
 export class MemoryStore extends JsonStore<MemoryItem[]> {
-  constructor() {
-    super(join(configDir(), 'memory.json'), [])
+  constructor(dir = configDir()) {
+    super(join(dir, 'memory.json'), [])
   }
   list() {
     return [...this.data].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt)
@@ -148,8 +148,8 @@ export class MemoryStore extends JsonStore<MemoryItem[]> {
 }
 
 export class RoutineStore extends JsonStore<Routine[]> {
-  constructor() {
-    super(join(configDir(), 'routines.json'), [])
+  constructor(dir = configDir()) {
+    super(join(dir, 'routines.json'), [])
   }
   list() {
     return this.data
@@ -181,8 +181,8 @@ export class RoutineStore extends JsonStore<Routine[]> {
 }
 
 export class ThreadStore extends JsonStore<ThreadState> {
-  constructor() {
-    super(join(configDir(), 'threads.json'), { threads: [], currentId: '' })
+  constructor(dir = configDir()) {
+    super(join(dir, 'threads.json'), { threads: [], currentId: '' })
   }
   state(): ThreadState {
     return { threads: [...this.data.threads].sort((a, b) => b.updatedAt - a.updatedAt), currentId: this.data.currentId }

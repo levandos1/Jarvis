@@ -539,8 +539,11 @@ function wireIpc() {
   // audio host → speech engine
   ipcMain.on(IPC.micLog, (_e, msg: string) => console.log('[mic]', msg))
   ipcMain.on(IPC.audioChunk, (_e, buf: ArrayBuffer) => assistant.speech.feed(buf))
-  ipcMain.on(IPC.micLevel, (_e, level: number) => toUi(IPC.micLevel, level))
-  ipcMain.on(IPC.ttsLevel, (_e, level: number) => toUi(IPC.ttsLevel, level))
+  const toVisibleMain = (ch: string, level: number) => {
+    if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) mainWin.webContents.send(ch, level)
+  }
+  ipcMain.on(IPC.micLevel, (_e, level: number) => toVisibleMain(IPC.micLevel, level))
+  ipcMain.on(IPC.ttsLevel, (_e, level: number) => toVisibleMain(IPC.ttsLevel, level))
   ipcMain.on(IPC.ttsEnded, (_e, id: string) => assistant.onPlayEnded(id))
 }
 

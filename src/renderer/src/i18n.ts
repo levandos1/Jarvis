@@ -1,10 +1,19 @@
 export type Dict = Record<string, string>
 
-const en: Dict = {
+const en = {
   'nav.assistant': 'Assistant',
   'nav.routines': 'Commands',
   'nav.memory': 'Memory',
   'nav.settings': 'Settings',
+  'ui.maximize': 'Maximize',
+  'rail.modules': 'MODULES',
+  'rail.system': 'SYSTEM',
+  'memory.pin': 'Pin',
+  'memory.delete': 'Delete',
+  'chip.agent': 'agent',
+  'chip.modelsMissing': 'models missing',
+  'chip.wakeOff': 'wake off',
+  'chip.voice': 'voice',
   'state.idle': 'Standing by',
   'state.wake': 'Yes?',
   'state.listening': 'Listening',
@@ -278,11 +287,22 @@ const en: Dict = {
   'ui.send': 'Send'
 }
 
-const ru: Dict = {
+export type I18nKey = keyof typeof en
+
+const ru: Record<I18nKey, string> = {
   'nav.assistant': 'Ассистент',
   'nav.routines': 'Команды',
   'nav.memory': 'Память',
   'nav.settings': 'Настройки',
+  'ui.maximize': 'Развернуть',
+  'rail.modules': 'РАЗДЕЛЫ',
+  'rail.system': 'СИСТЕМА',
+  'memory.pin': 'Закрепить',
+  'memory.delete': 'Удалить',
+  'chip.agent': 'агент',
+  'chip.modelsMissing': 'нет моделей',
+  'chip.wakeOff': 'активация выкл',
+  'chip.voice': 'голос',
   'state.idle': 'Жду команды',
   'state.wake': 'Слушаю?',
   'state.listening': 'Слушаю',
@@ -565,7 +585,7 @@ export function resolveLocale(pref: string): Locale {
 }
 
 export function translate(locale: Locale, key: string, vars?: Record<string, string>) {
-  let s = dicts[locale][key] ?? dicts.en[key] ?? key
-  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, v)
+  let s = (dicts[locale] as Dict)[key] ?? (dicts.en as Dict)[key] ?? key
+  if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, () => v)
   return s
 }

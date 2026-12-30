@@ -14,7 +14,7 @@ export function TitleBar() {
         <button title={t('ui.minimize')} aria-label={t('ui.minimize')} onClick={() => api.send(IPC.window, 'minimize')}>
           <Minus size={14} strokeWidth={1.75} />
         </button>
-        <button aria-label="Maximize" onClick={() => api.send(IPC.window, 'maximize')}>
+        <button title={t('ui.maximize')} aria-label={t('ui.maximize')} onClick={() => api.send(IPC.window, 'maximize')}>
           <Square size={11} strokeWidth={1.75} />
         </button>
         <button className="close" title={t('ui.close')} aria-label={t('ui.close')} onClick={() => api.send(IPC.window, 'close')}>
@@ -69,7 +69,7 @@ export function Rail() {
   return (
     <nav className="rail" aria-label="Primary">
       <div className="rail-group">
-        <div className="rail-head">MODULES</div>
+        <div className="rail-head">{t('rail.modules')}</div>
         {items.map((it) => (
           <NavBtn key={it.id} id={it.id} icon={it.icon} label={it.label} count={it.count} active={page === it.id} onSelect={setPage} />
         ))}
@@ -78,7 +78,7 @@ export function Rail() {
       <div className="spacer" />
 
       <div className="rail-group" style={{ marginBottom: 0 }}>
-        <div className="rail-head">SYSTEM</div>
+        <div className="rail-head">{t('rail.system')}</div>
         <NavBtn id="settings" icon={Cog} label={t('nav.settings')} active={page === 'settings'} onSelect={setPage} />
       </div>
     </nav>

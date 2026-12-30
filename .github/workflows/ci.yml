@@ -20,10 +20,11 @@ jobs:
       - name: Local build tools
         shell: powershell
         run: |
-          if (Test-Path 'E:\Jarvis-dev\.dotnet\dotnet.exe') {
-            'E:\Jarvis-dev\.dotnet' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          } elseif (Test-Path 'E:\Jarvis\.dotnet\dotnet.exe') {
-            'E:\Jarvis\.dotnet' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $wsDotnet = Join-Path $env:GITHUB_WORKSPACE '.dotnet'
+          if (Test-Path (Join-Path $wsDotnet 'dotnet.exe')) {
+            $wsDotnet | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+            throw 'dotnet SDK is required on PATH or in $GITHUB_WORKSPACE\.dotnet'
           }
           node --version
           if ($LASTEXITCODE -ne 0) { throw 'Node.js is required on the runner' }
@@ -31,4 +32,13 @@ jobs:
       - run: npm run native
       - run: npm run typecheck
       - run: npm test
+      - name: Python voice tests (if venv present)
+        shell: powershell
+        run: |
+          $py = Join-Path $env:GITHUB_WORKSPACE 'voice\.venv\Scripts\python.exe'
+          if (Test-Path -LiteralPath $py) {
+            & $py -m unittest discover -s tests -p "test_*.py" -v
+          } else {
+            Write-Host 'Skipping Python voice tests (voice\.venv not present on runner)'
+          }
       - run: npm run build

@@ -195,22 +195,34 @@ namespace JarvisNative
         // ---------------------------------------------------------------------------------------- dispatch
         static object Dispatch(string cmd, Dictionary<string, object> a)
         {
+            if (cmd == "ping") return "pong";
+            if (DispatchWindow(cmd, a, out var winRes)) return winRes;
+            if (DispatchInput(cmd, a, out var inpRes)) return inpRes;
+            if (DispatchSystem(cmd, a, out var sysRes)) return sysRes;
+            if (DispatchScreen(cmd, a, out var scrRes)) return scrRes;
+            throw new Exception($"unknown cmd {cmd}");
+        }
+
+        static bool DispatchWindow(string cmd, Dictionary<string, object> a, out object res)
+        {
+            res = null;
             switch (cmd)
             {
-                case "ping": return "pong";
-
-                // ------------------------------------------------ windows & apps
                 case "windows":
                 case "list_windows":
-                    return Windows.List().Select(w => w.ToJson()).ToList();
-                case "foreground": return Windows.Foreground().ToJson();
+                    res = Windows.List().Select(w => w.ToJson()).ToList();
+                    return true;
+                case "foreground":
+                    res = Windows.Foreground().ToJson();
+                    return true;
                 case "focus":
                     {
                         IntPtr h = Has(a, "title") && !Has(a, "window") && !Has(a, "hwnd") ? Windows.Find(Str(a, "title")) : Target(a, false);
                         if (h == IntPtr.Zero) throw new Exception("window not found");
                         bool ok;
                         lock (inputGate) ok = Windows.Activate(h);
-                        return new Dictionary<string, object> { ["hwnd"] = (long)h, ["title"] = Title(h), ["focused"] = ok, ["foreground"] = Windows.Foreground().ToJson() };
+                        res = new Dictionary<string, object> { ["hwnd"] = (long)h, ["title"] = Title(h), ["focused"] = ok, ["foreground"] = Windows.Foreground().ToJson() };
+                        return true;
                     }
                 case "list_apps":
                     {
@@ -221,27 +233,27 @@ namespace JarvisNative
                             ["windows"] = g.Select(w => new Dictionary<string, object> { ["id"] = w.hwnd, ["app"] = g.Key, ["title"] = w.title, ["focused"] = w.focused, ["minimized"] = w.minimized }).ToList()
                         }).ToList();
                         var installed = Bool(a, "installed", true) ? OnSta(Apps.Installed).Select(x => new Dictionary<string, object> { ["id"] = x.id, ["displayName"] = x.name }).ToList() : new List<Dictionary<string, object>>();
-                        return new Dictionary<string, object> { ["running"] = running, ["installed"] = installed };
+                        res = new Dictionary<string, object> { ["running"] = running, ["installed"] = installed };
+                        return true;
                     }
                 case "launch":
-                    return Apps.Launch(Str(a, "name") ?? Str(a, "app"), Int(a, "wait", 7000), () => OnSta(Apps.Installed));
+                    res = Apps.Launch(Str(a, "name") ?? Str(a, "app"), Int(a, "wait", 7000), () => OnSta(Apps.Installed));
+                    return true;
                 case "wait_window":
                     {
                         var deadline = DateTime.UtcNow.AddMilliseconds(Int(a, "ms", 5000));
                         while (DateTime.UtcNow < deadline)
                         {
                             var h = Windows.Find(Str(a, "query"));
-                            if (h != IntPtr.Zero) return Windows.Info(h, GetForegroundWindow()).ToJson();
+                            if (h != IntPtr.Zero) { res = Windows.Info(h, GetForegroundWindow()).ToJson(); return true; }
                             Thread.Sleep(300);
                         }
-                        return null;
+                        return true;
                     }
-
-                // ------------------------------------------------ window state
                 case "get_window_state":
                     {
                         var h = Target(a);
-                        var res = new Dictionary<string, object>();
+                        var d = new Dictionary<string, object>();
                         double scale = 1;
                         if (Bool(a, "include_screenshot", true))
                         {
@@ -249,7 +261,7 @@ namespace JarvisNative
                             {
                                 var path = Str(a, "path") ?? Path.Combine(tmpDir, $"win-{(long)h}-{Guid.NewGuid():N}.jpg");
                                 Windows.SaveJpeg(bmp, path);
-                                res["screenshot"] = new Dictionary<string, object> { ["path"] = path, ["width"] = bmp.Width, ["height"] = bmp.Height, ["scale"] = scale, ["originX"] = bounds.L, ["originY"] = bounds.T };
+                                d["screenshot"] = new Dictionary<string, object> { ["path"] = path, ["width"] = bmp.Width, ["height"] = bmp.Height, ["scale"] = scale, ["originX"] = bounds.L, ["originY"] = bounds.T };
                             }
                         }
                         else if (scales.TryGetValue((long)h, out var s0)) scale = s0;
@@ -257,13 +269,21 @@ namespace JarvisNative
                         if (Bool(a, "include_text", true))
                         {
                             var t = Uia.WindowTree(h, Int(a, "max_nodes", 450), Int(a, "text_limit", 200), scale);
-                            res["accessibility"] = new Dictionary<string, object> { ["tree"] = t.tree, ["count"] = t.count, ["truncated"] = t.truncated, ["focused_element"] = t.focused, ["selected_text"] = t.selectedText, ["document_text"] = t.documentText };
+                            d["accessibility"] = new Dictionary<string, object> { ["tree"] = t.tree, ["count"] = t.count, ["truncated"] = t.truncated, ["focused_element"] = t.focused, ["selected_text"] = t.selectedText, ["document_text"] = t.documentText };
                         }
-                        res["window"] = Windows.Info(h, GetForegroundWindow()).ToJson();
-                        return res;
+                        d["window"] = Windows.Info(h, GetForegroundWindow()).ToJson();
+                        res = d;
+                        return true;
                     }
+            }
+            return false;
+        }
 
-                // ------------------------------------------------ window-relative input (window2 style)
+        static bool DispatchInput(string cmd, Dictionary<string, object> a, out object res)
+        {
+            res = null;
+            switch (cmd)
+            {
                 case "click" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app") || Has(a, "element_index"):
                     {
                         var h = Target(a);
@@ -303,7 +323,8 @@ namespace JarvisNative
                                 how = $"clicked at {pt.X},{pt.Y}";
                             }
                         }
-                        return Done(h, a, how, warn);
+                        res = Done(h, a, how, warn);
+                        return true;
                     }
                 case "press_key":
                     {
@@ -313,7 +334,8 @@ namespace JarvisNative
                             if (h != IntPtr.Zero) Windows.Activate(h);
                             Input.Keys(Str(a, "key") ?? Str(a, "keys"), Bool(a, "scan"));
                         }
-                        return Done(h, a, "pressed " + Str(a, "key"));
+                        res = Done(h, a, "pressed " + Str(a, "key"));
+                        return true;
                     }
                 case "type_text":
                     {
@@ -323,7 +345,8 @@ namespace JarvisNative
                             if (h != IntPtr.Zero) Windows.Activate(h);
                             Input.TypeText(Str(a, "text") ?? "", Int(a, "char_delay", 4));
                         }
-                        return Done(h, a, $"typed {(Str(a, "text") ?? "").Length} characters");
+                        res = Done(h, a, $"typed {(Str(a, "text") ?? "").Length} characters");
+                        return true;
                     }
                 case "scroll" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app"):
                     {
@@ -334,13 +357,13 @@ namespace JarvisNative
                             var pt = Has(a, "x") ? ToScreen(h, Dbl(a, "x"), Dbl(a, "y")) : ToScreen(h, Bounds(h).W / 2.0 * (scales.TryGetValue((long)h, out var s) ? s : 1), Bounds(h).H / 2.0 * (scales.TryGetValue((long)h, out var s2) ? s2 : 1));
                             SetCursorPos(pt.X, pt.Y);
                             Thread.Sleep(30);
-                            // deltas are pixels like a trackpad; one wheel notch ≈ 100 px
                             int ny = (int)Math.Round(Dbl(a, "scrollY") / 100.0), nx = (int)Math.Round(Dbl(a, "scrollX") / 100.0);
                             if (ny == 0 && Dbl(a, "scrollY") != 0) ny = Math.Sign(Dbl(a, "scrollY"));
                             if (nx == 0 && Dbl(a, "scrollX") != 0) nx = Math.Sign(Dbl(a, "scrollX"));
                             Input.Wheel(ny, nx);
                         }
-                        return Done(h, a, "scrolled");
+                        res = Done(h, a, "scrolled");
+                        return true;
                     }
                 case "drag" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app"):
                     {
@@ -352,7 +375,8 @@ namespace JarvisNative
                             var p2 = ToScreen(h, Dbl(a, "to_x"), Dbl(a, "to_y"));
                             Input.Drag(p1.X, p1.Y, p2.X, p2.Y, Str(a, "button") ?? "left");
                         }
-                        return Done(h, a, "dragged");
+                        res = Done(h, a, "dragged");
+                        return true;
                     }
                 case "set_value":
                     {
@@ -365,7 +389,6 @@ namespace JarvisNative
                             how = Uia.SetValue((long)h, idx, value);
                             if (how == "")
                             {
-                                // no value pattern (custom-drawn field): focus it and type like a person
                                 Windows.Activate(h);
                                 var (x, y, _) = Uia.ElementPoint((long)h, idx);
                                 if (x != 0 || y != 0) Input.Click(x, y); else Uia.Focus((long)h, idx);
@@ -376,14 +399,16 @@ namespace JarvisNative
                                 how = "typed";
                             }
                         }
-                        return Done(h, a, $"set value of element {idx} ({how})");
+                        res = Done(h, a, $"set value of element {idx} ({how})");
+                        return true;
                     }
                 case "perform_secondary_action":
                     {
                         var h = Target(a);
                         string r;
                         lock (inputGate) r = Uia.Secondary((long)h, Int(a, "element_index"), Str(a, "action"));
-                        return Done(h, a, r);
+                        res = Done(h, a, r);
+                        return true;
                     }
                 case "paste":
                     {
@@ -407,31 +432,91 @@ namespace JarvisNative
                             Thread.Sleep(250);
                             if (old != null) OnSta(() => { try { Clipboard.SetText(old); } catch { } return 0; });
                         }
-                        return Done(h, a, $"pasted {text.Length} characters ({format})");
+                        res = Done(h, a, $"pasted {text.Length} characters ({format})");
+                        return true;
                     }
+                case "move":
+                    lock (inputGate) SetCursorPos(Int(a, "x"), Int(a, "y"));
+                    res = "ok"; return true;
+                case "click":
+                    lock (inputGate) Input.Click(Int(a, "x"), Int(a, "y"), Str(a, "button") ?? "left", Bool(a, "double") ? 2 : Int(a, "count", 1));
+                    res = "ok"; return true;
+                case "drag":
+                    lock (inputGate) Input.Drag(Int(a, "x1"), Int(a, "y1"), Int(a, "x2"), Int(a, "y2"), Str(a, "button") ?? "left");
+                    res = "ok"; return true;
+                case "scroll":
+                    lock (inputGate)
+                    {
+                        if (Has(a, "x")) SetCursorPos(Int(a, "x"), Int(a, "y"));
+                        Input.Wheel(Int(a, "dy"), Int(a, "dx"));
+                    }
+                    res = "ok"; return true;
+                case "type":
+                    lock (inputGate) Input.TypeText(Str(a, "text") ?? "", Int(a, "char_delay", 4));
+                    res = "ok"; return true;
+                case "keys":
+                    lock (inputGate) Input.Keys(Str(a, "keys"), Bool(a, "scan"));
+                    res = "ok"; return true;
+                case "keydown":
+                    lock (inputGate) Input.HoldDown(Str(a, "keys"), Bool(a, "scan"));
+                    res = "ok"; return true;
+                case "keyup":
+                    lock (inputGate) Input.HoldUp(Str(a, "keys"), Bool(a, "scan"));
+                    res = "ok"; return true;
+                case "mousebtn":
+                    lock (inputGate)
+                    {
+                        if (Has(a, "x")) { SetCursorPos(Int(a, "x"), Int(a, "y")); Thread.Sleep(30); }
+                        Input.Button(Str(a, "button") ?? "left", Str(a, "state") != "up");
+                    }
+                    res = "ok"; return true;
+            }
+            return false;
+        }
 
-                // ------------------------------------------------ system: volume, windows, desktop
+        static bool DispatchSystem(string cmd, Dictionary<string, object> a, out object res)
+        {
+            res = null;
+            switch (cmd)
+            {
                 case "volume":
                     {
                         var app = Str(a, "app");
                         var act = Str(a, "action") ?? "get";
-                        if (act == "apps") return SystemControl.AppVolumes();
-                        if (!string.IsNullOrWhiteSpace(app)) return SystemControl.AppVolume(app, act, Dbl(a, "level"), Dbl(a, "step"));
-                        return SystemControl.Volume(act, Dbl(a, "level"), Dbl(a, "step"));
+                        if (act == "apps") res = SystemControl.AppVolumes();
+                        else if (!string.IsNullOrWhiteSpace(app)) res = SystemControl.AppVolume(app, act, Dbl(a, "level"), Dbl(a, "step"));
+                        else res = SystemControl.Volume(act, Dbl(a, "level"), Dbl(a, "step"));
+                        return true;
                     }
                 case "window_control":
                     {
                         var h = Target(a);
-                        lock (inputGate) return SystemControl.Window(h, Str(a, "action"), a, k => Dbl(a, k));
+                        lock (inputGate) res = SystemControl.Window(h, Str(a, "action"), a, k => Dbl(a, k));
+                        return true;
                     }
                 case "desktop":
                     {
                         var act = Str(a, "action");
-                        if (act == "brightness") return SystemControl.Brightness(Int(a, "level", 50));
-                        lock (inputGate) return OnSta(() => SystemControl.Desktop(act));
+                        if (act == "brightness") res = SystemControl.Brightness(Int(a, "level", 50));
+                        else lock (inputGate) res = OnSta(() => SystemControl.Desktop(act));
+                        return true;
                     }
+                case "clipboard_get":
+                    res = OnSta(() => { try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { return ""; } });
+                    return true;
+                case "clipboard_set":
+                    OnSta(() => { Clipboard.SetDataObject(Str(a, "text") ?? "", true, 5, 60); return 0; });
+                    res = "ok";
+                    return true;
+            }
+            return false;
+        }
 
-                // ------------------------------------------------ screen-level primitives (OCR map, routines, games)
+        static bool DispatchScreen(string cmd, Dictionary<string, object> a, out object res)
+        {
+            res = null;
+            switch (cmd)
+            {
                 case "screenshot":
                     {
                         Rectangle b = SystemInformation.VirtualScreen;
@@ -442,59 +527,27 @@ namespace JarvisNative
                             var path = Str(a, "path");
                             if (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)) Windows.SaveJpeg(bmp, path);
                             else bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
-                            return new Dictionary<string, object> { ["path"] = path, ["x"] = b.X, ["y"] = b.Y, ["w"] = b.Width, ["h"] = b.Height };
+                            res = new Dictionary<string, object> { ["path"] = path, ["x"] = b.X, ["y"] = b.Y, ["w"] = b.Width, ["h"] = b.Height };
+                            return true;
                         }
                     }
-                case "ocr": return Ocr.RunFile(Str(a, "path"), Int(a, "ox"), Int(a, "oy"));
-                case "ocr_langs": return Ocr.Languages();
-                case "move":
-                    lock (inputGate) SetCursorPos(Int(a, "x"), Int(a, "y"));
-                    return "ok";
-                case "click":
-                    lock (inputGate) Input.Click(Int(a, "x"), Int(a, "y"), Str(a, "button") ?? "left", Bool(a, "double") ? 2 : Int(a, "count", 1));
-                    return "ok";
-                case "drag":
-                    lock (inputGate) Input.Drag(Int(a, "x1"), Int(a, "y1"), Int(a, "x2"), Int(a, "y2"), Str(a, "button") ?? "left");
-                    return "ok";
-                case "scroll":
-                    lock (inputGate)
-                    {
-                        if (Has(a, "x")) SetCursorPos(Int(a, "x"), Int(a, "y"));
-                        Input.Wheel(Int(a, "dy"), Int(a, "dx"));
-                    }
-                    return "ok";
-                case "type":
-                    lock (inputGate) Input.TypeText(Str(a, "text") ?? "", Int(a, "char_delay", 4));
-                    return "ok";
-                case "keys":
-                    lock (inputGate) Input.Keys(Str(a, "keys"), Bool(a, "scan"));
-                    return "ok";
-                case "keydown":
-                    lock (inputGate) Input.HoldDown(Str(a, "keys"), Bool(a, "scan"));
-                    return "ok";
-                case "keyup":
-                    lock (inputGate) Input.HoldUp(Str(a, "keys"), Bool(a, "scan"));
-                    return "ok";
-                case "mousebtn":
-                    lock (inputGate)
-                    {
-                        if (Has(a, "x")) { SetCursorPos(Int(a, "x"), Int(a, "y")); Thread.Sleep(30); }
-                        Input.Button(Str(a, "button") ?? "left", Str(a, "state") != "up");
-                    }
-                    return "ok";
+                case "ocr":
+                    res = Ocr.RunFile(Str(a, "path"), Int(a, "ox"), Int(a, "oy"));
+                    return true;
+                case "ocr_langs":
+                    res = Ocr.Languages();
+                    return true;
                 case "uia":
                     {
                         IntPtr h = Has(a, "hwnd") ? (IntPtr)Convert.ToInt64(a["hwnd"]) : GetForegroundWindow();
-                        return Uia.FlatScan(h, Int(a, "max", 260), Str(a, "query"));
+                        res = Uia.FlatScan(h, Int(a, "max", 260), Str(a, "query"));
+                        return true;
                     }
                 case "uia_invoke":
-                    lock (inputGate) return Uia.FlatInvoke(Str(a, "id"), Has(a, "text") ? Str(a, "text") : null);
-                case "clipboard_get": return OnSta(() => { try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { return ""; } });
-                case "clipboard_set":
-                    OnSta(() => { Clipboard.SetDataObject(Str(a, "text") ?? "", true, 5, 60); return 0; });
-                    return "ok";
+                    lock (inputGate) res = Uia.FlatInvoke(Str(a, "id"), Has(a, "text") ? Str(a, "text") : null);
+                    return true;
             }
-            throw new Exception($"unknown cmd {cmd}");
+            return false;
         }
 
         static string StripTags(string html) => System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(html, "<[^>]+>", ""));

@@ -1,5 +1,5 @@
 // Hidden "audio host" page: microphone capture → main (speech engine), and TTS playback with the Jarvis polish chain.
-import { api, IPC } from './api'
+import { api, IPC, levels } from './api'
 import type { Settings } from '@shared/types'
 
 let settings: Settings | null = null
@@ -91,7 +91,9 @@ async function startMic() {
         api.send(IPC.micLog, `3s check: chunks=${chunkCount} maxRms=${maxRms.toFixed(5)} ctx=${micCtx?.state} track=${track?.readyState}/${track?.muted ? 'muted' : 'live'}`)
       }
       api.send(IPC.audioChunk, pcm.buffer)
-      api.send(IPC.micLevel, Math.min(1, rms * 7))
+      const micLvl = Math.min(1, rms * 7)
+      levels.mic = micLvl
+      api.send(IPC.micLevel, micLvl)
     }
     src.connect(node)
     // keep the graph alive without audible output
@@ -194,12 +196,15 @@ function startLevels() {
       const v = (data[i] - 128) / 128
       s += v * v
     }
-    api.send(IPC.ttsLevel, Math.min(1, Math.sqrt(s / data.length) * 4.5))
+    const ttsLvl = Math.min(1, Math.sqrt(s / data.length) * 4.5)
+    levels.tts = ttsLvl
+    api.send(IPC.ttsLevel, ttsLvl)
   }, 33)
 }
 function stopLevels() {
   if (levelTimer) clearInterval(levelTimer)
   levelTimer = null
+  levels.tts = 0
   api.send(IPC.ttsLevel, 0)
 }
 
