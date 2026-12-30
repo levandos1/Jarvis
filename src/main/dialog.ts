@@ -269,6 +269,17 @@ export function isSpeechEcho(text: string, lastSpokenText: string, elapsedMs: nu
   return false
 }
 
+export function isQuestionEcho(text: string, question: string, elapsedMs: number): boolean {
+  if (!question || elapsedMs < 0 || elapsedMs > SPEECH_ECHO_WINDOW_MS) return false
+  const qt = new Set(normalize(question).split(' ').filter(Boolean))
+  const tt = normalize(text).split(' ').filter(Boolean)
+  if (!tt.length) return true
+  // Never swallow short single-word answers such as «PDF», «Word», «да», «нет» that appear in the question itself.
+  if (tt.length < SPEECH_ECHO_MIN_WORDS) return false
+  const hits = tt.filter((w) => qt.has(w) || [...qt].some((q) => q.length > 3 && w.length > 3 && phraseScore(w, q) > 0.8)).length
+  return hits / tt.length >= 0.6
+}
+
 export function isStopCommand(text: string): boolean {
   const quick = text.toLowerCase().replace(/[^\p{L}\s]/gu, '').trim()
   return /^(стоп|отмена|отмени|хватит|замолчи|stop|cancel|abort|enough|never ?mind)$/.test(quick)

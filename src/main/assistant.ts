@@ -26,6 +26,7 @@ import {
   isBackchannel,
   isIgnoreReply,
   isPauseCommand,
+  isQuestionEcho,
   isResumeCommand,
   isSpeechEcho,
   isStopCommand,
@@ -813,7 +814,8 @@ export class Assistant extends EventEmitter implements Hub {
     this.speechQueue.clearPaused()
     if (this.settings().wakeAck !== 'always') this.ackGuard.interrupt()
     if (this.speakingDepth > 0) this.stopSpeaking()
-    if (this.opencode.isBusy) {
+    const supersededTask = this.opencode.isBusy
+    if (supersededTask) {
       this.mcp.computer.cancel() // a new request supersedes the running one: drop any queued clicks/keys
       await this.opencode.abort()
     }
@@ -894,6 +896,7 @@ export class Assistant extends EventEmitter implements Hub {
         custom: s.customSystemPrompt,
         connectors: (s.connectors ?? []).filter((c) => c.enabled).map((c) => c.id),
         interruptedContext: interruptedContext || undefined,
+        supersededTask: supersededTask || undefined,
         softFollowup: softFollowup || undefined
       })
       this.nudges = 0
@@ -1153,12 +1156,8 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** True when a transcript is just the microphone picking up Jarvis reading the question aloud. */
   private isQuestionEcho(text: string): boolean {
-    if (!this.askQuestion || this.speakingDepth === 0) return false
-    const qt = new Set(normalize(this.askQuestion).split(' '))
-    const tt = normalize(text).split(' ').filter(Boolean)
-    if (!tt.length) return true
-    const hits = tt.filter((w) => qt.has(w) || [...qt].some((q) => q.length > 3 && w.length > 3 && phraseScore(w, q) > 0.8)).length
-    return hits / tt.length >= 0.6
+    const elapsedMs = this.speakingDepth > 0 ? 0 : Date.now() - this.lastSpokenAt
+    return isQuestionEcho(text, this.askQuestion, elapsedMs)
   }
 
   private resolveAsk(a: string) {

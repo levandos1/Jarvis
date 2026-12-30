@@ -62,6 +62,7 @@ export function buildSystemExtra(opts: {
   custom: string
   connectors?: string[]
   interruptedContext?: string
+  supersededTask?: boolean
   softFollowup?: boolean
 }) {
   const routines = opts.routines.length
@@ -77,6 +78,7 @@ export function buildSystemExtra(opts: {
       : '',
     opts.custom ? `## User instructions\n${opts.custom}` : '',
     opts.interruptedContext ? `[Interruption context] The user interrupted your previous spoken reply right after: "${opts.interruptedContext}". Address their new input naturally.` : '',
+    opts.supersededTask ? `[Cancelled request] The user interrupted and cancelled the previous unanswered request. Do NOT answer or continue it — respond ONLY to their latest message.` : '',
     opts.softFollowup ? `[Passive follow-up] This voice transcript arrived during a short follow-up window without the wake word. If it is clearly background noise or speech directed at someone else (not addressed to you or continuing our conversation), do NOT call jarvis_say and reply with exactly [IGNORE].` : ''
   ]
     .filter(Boolean)

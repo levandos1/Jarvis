@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { JARVIS_PROMPT } from '../src/main/agent-prompt.ts'
+import { JARVIS_PROMPT, buildSystemExtra } from '../src/main/agent-prompt.ts'
 import {
   isCommandNoise
 } from '../src/main/speech/asr.ts'
@@ -24,6 +24,7 @@ import {
   isBargeControlPhrase,
   isIgnoreReply,
   isPauseCommand,
+  isQuestionEcho,
   isResumeCommand,
   isSpeechEcho,
   isStopCommand,
@@ -306,4 +307,30 @@ test('echo filter: catches truncated streaming last word and misheard onset word
   assert.equal(isSpeechEcho('слушаю сэр нет', 'Слушаю, сэр. Далеко на север.', 0), false)
   assert.equal(isSpeechEcho('ну на северном берегу', 'На северном берегу стоял маяк.', 0), true)
   assert.equal(isSpeechEcho('нет лучше скажи сколько', 'На северном берегу стоял маяк.', 0), false)
+})
+
+test('question echo filter: catches delayed echo after speech ends but keeps single-word choices', () => {
+  const q = 'Сохранить файл в PDF или в Word?'
+  assert.equal(isQuestionEcho('Сохранить файл в PDF или Vt', q, 0), true)
+  assert.equal(isQuestionEcho('Сохранить файл в PDF или Vt', q, 1800), true)
+  assert.equal(isQuestionEcho('Сохранить файл в PDF или Vt', q, 6500), false)
+  assert.equal(isQuestionEcho('PDF', q, 0), false)
+  assert.equal(isQuestionEcho('Word', q, 500), false)
+  assert.equal(isQuestionEcho('Да', 'Удалить файл, да или нет?', 0), false)
+})
+
+test('prompt: supersededTask tells agent to ignore cancelled previous request', () => {
+  const sys = buildSystemExtra({
+    memory: '',
+    routines: [],
+    lang: 'Russian',
+    via: 'voice',
+    screen: '1920x1080',
+    vision: false,
+    time: 'now',
+    custom: '',
+    supersededTask: true
+  })
+  assert.match(sys, /\[Cancelled request\]/)
+  assert.match(sys, /Do NOT answer or continue it/i)
 })
