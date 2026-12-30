@@ -1,8 +1,12 @@
+import http.client
 import importlib.util
+import json
 import os
 import re
 import sys
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 
 VOICE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'voice'))
 if VOICE_DIR not in sys.path:
@@ -13,6 +17,7 @@ from f5_server import (  # noqa: E402
     estimate_fix_duration,
     install_inference_stubs,
     is_tail_clipped,
+    make_handler,
     normalize_numbers_ru,
     phonetic_units,
     polish_tail,
@@ -170,7 +175,61 @@ class TestNumberNormalization(unittest.TestCase):
         self.assertGreaterEqual(len(polished), int(sr * 1.20))
 
     def test_steam_pronunciation_rule(self):
-        self.assertIn('Стим', prepare_text('Steam запущен, сэр.', 'ru'))
+        self.assertIn('Стим', prepare_text('Steam запущен, сэр.', 'ru').replace('+', ''))
+        low = prepare_text('запусти steam, windows, api и wi-fi', 'ru').replace('+', '').lower()
+        self.assertIn('стим', low)
+        self.assertIn('виндоус', low)
+        self.assertIn('эй-пи-ай', low)
+        self.assertIn('вай-фай', low)
+
+    def test_http_handler_auth_validation_and_cache(self):
+        calls = 0
+        wav = b'RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0\x5d\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00'
+
+        def fake_synth(_text, _speed, _is_clause):
+            nonlocal calls
+            calls += 1
+            return wav
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(fake_synth, auth_token='tok-123'))
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        def req(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            conn.request(method, path, body=body, headers=headers or {})
+            r = conn.getresponse()
+            data = r.read()
+            conn.close()
+            return r.status, data
+
+        try:
+            self.assertEqual(req('GET', '/health')[0], 200)
+            self.assertEqual(req('GET', '/nope')[0], 404)
+            self.assertEqual(req('POST', '/other', b'{}')[0], 404)
+            self.assertEqual(req('POST', '/tts', json.dumps({'text': 'hi'}), {'Content-Type': 'application/json'})[0], 401)
+            self.assertEqual(
+                req('POST', '/tts', json.dumps({'text': 'hi'}), {'Content-Type': 'application/json', 'Authorization': 'Bearer wrong'})[0],
+                401,
+            )
+            auth = {'Content-Type': 'application/json', 'Authorization': 'Bearer tok-123'}
+            st, body = req('POST', '/tts', json.dumps({'text': 'привет', 'lang': 'ru'}), auth)
+            self.assertEqual(st, 200)
+            self.assertTrue(body.startswith(b'RIFF'))
+            self.assertEqual(calls, 1)
+            st2, _ = req('POST', '/tts', json.dumps({'text': 'привет', 'lang': 'ru'}), auth)
+            self.assertEqual(st2, 200)
+            self.assertEqual(calls, 1)  # served from cache
+            self.assertEqual(req('POST', '/tts', json.dumps({'text': '   '}), auth)[0], 400)
+            self.assertEqual(req('POST', '/tts', b'{bad-json', auth)[0], 400)
+            self.assertEqual(req('POST', '/tts', json.dumps({'text': 'hi', 'speed': 'abc'}), auth)[0], 400)
+            self.assertEqual(req('POST', '/tts', b'', {'Authorization': 'Bearer tok-123', 'Content-Length': '-5'})[0], 400)
+            self.assertEqual(req('POST', '/tts', b'', {'Authorization': 'Bearer tok-123', 'Content-Length': 'abc'})[0], 400)
+            self.assertEqual(req('POST', '/tts', b'x' * (1_048_576 + 10), auth)[0], 413)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == '__main__':

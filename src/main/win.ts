@@ -94,6 +94,23 @@ export class WinBridge {
         this.pending.delete(m.id)
         m.ok ? job.resolve(m.result) : job.reject(new Error(m.error))
       })
+      p.stdin.on('error', () => {})
+      p.on('error', (err) => {
+        clearTimeout(startTimer)
+        if (!settled) {
+          settled = true
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+        }
+        for (const j of this.pending.values()) {
+          clearTimeout(j.timer)
+          j.reject(new Error('bridge error: ' + String(err)))
+        }
+        this.pending.clear()
+      })
       p.stderr.on('data', (d) => console.warn('[bridge]', d.toString().trim()))
       p.on('exit', () => {
         clearTimeout(startTimer)
@@ -101,8 +118,10 @@ export class WinBridge {
           settled = true
           reject(new Error('bridge exited during startup'))
         }
-        this.proc = null
-        this.ready = null
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+        }
         for (const j of this.pending.values()) {
           clearTimeout(j.timer)
           j.reject(new Error('bridge exited'))
@@ -143,8 +162,16 @@ export class WinBridge {
   dispose() {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = null
+    const proc = this.proc
+    this.proc = null
+    this.ready = null
+    for (const j of this.pending.values()) {
+      clearTimeout(j.timer)
+      j.reject(new Error('bridge disposed'))
+    }
+    this.pending.clear()
     try {
-      this.proc?.kill()
+      proc?.kill()
     } catch {}
   }
 }

@@ -236,8 +236,8 @@ async function sumDirExcludingAsync(dir: string, skipAbs?: string): Promise<numb
 
 /** Non-blocking variant of measureAppFolderBytes so large portable/venv folders never freeze the Electron main loop. */
 export async function measureAppFolderBytesAsync(appDir: string, dataDir: string, configDir?: string): Promise<number> {
-  const skipData = isSubPath(appDir, dataDir) ? dataDir : undefined
-  const appBytes = await sumDirExcludingAsync(appDir, skipData)
+  const skipData = appDir && isSubPath(appDir, dataDir) ? dataDir : undefined
+  const appBytes = appDir ? await sumDirExcludingAsync(appDir, skipData) : 0
   if (configDir && samePath(dataDir, configDir)) {
     const [modelsBytes, cloneBytes] = await Promise.all([
       sumDirBytesAsync(join(dataDir, 'models'), false),

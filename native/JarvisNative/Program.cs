@@ -522,9 +522,10 @@ namespace JarvisNative
                         Rectangle b = SystemInformation.VirtualScreen;
                         if (Has(a, "w")) b = new Rectangle(Int(a, "x"), Int(a, "y"), Int(a, "w"), Int(a, "h"));
                         else if (Str(a, "monitor") == "primary") b = Screen.PrimaryScreen.Bounds;
+                        var path = Str(a, "path");
+                        if (string.IsNullOrWhiteSpace(path)) throw new Exception("path is required");
                         using (var bmp = Windows.CaptureScreen(b.X, b.Y, b.Width, b.Height, Bool(a, "layered")))
                         {
-                            var path = Str(a, "path");
                             if (path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)) Windows.SaveJpeg(bmp, path);
                             else bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                             res = new Dictionary<string, object> { ["path"] = path, ["x"] = b.X, ["y"] = b.Y, ["w"] = b.Width, ["h"] = b.Height };

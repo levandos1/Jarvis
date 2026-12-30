@@ -4,12 +4,11 @@ import { AnimatePresence, motion } from 'framer-motion'
 import './styles.css'
 import type { HighlightTarget } from '@shared/types'
 import { api, IPC } from './api'
-import { applyTheme } from './theme'
+import { applyTheme, parseHex } from './theme'
 
 function hexAlpha(hex: string, alpha: number) {
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim())
-  if (!m) return `rgba(56,214,255,${alpha})`
-  return `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${alpha})`
+  const [r, g, b] = parseHex(hex)
+  return `rgba(${r},${g},${b},${alpha})`
 }
 
 function Corner({ x, y, rot, accent, len = 16 }: { x: number; y: number; rot: number; accent: string; len?: number }) {

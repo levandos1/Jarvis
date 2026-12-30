@@ -122,6 +122,12 @@ export class Overlay {
     }
   }
 
+  send(ch: string, ...args: unknown[]) {
+    for (const e of this.entries.values()) {
+      if (!e.win.isDestroyed()) e.win.webContents.send(ch, ...args)
+    }
+  }
+
   dispose() {
     for (const e of this.entries.values()) if (!e.win.isDestroyed()) e.win.destroy()
     this.entries.clear()

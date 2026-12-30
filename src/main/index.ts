@@ -98,6 +98,7 @@ const broadcastSettings = (s: Settings) => {
   for (const w of all()) {
     w.webContents.send(IPC.settingsChanged, w === mainWin ? s : safe)
   }
+  assistant?.overlay.send(IPC.settingsChanged, safe)
 }
 
 function iconImage() {
@@ -323,7 +324,7 @@ function applySettings(patch: Partial<Settings>) {
     syncHud()
   }
   if (patch.cloneIdleMinutes !== undefined) assistant.f5.idleMinutes = patch.cloneIdleMinutes
-  if (patch.voiceRu || patch.voiceEn) assistant.prewarmVoices()
+  if (patch.voiceRu || patch.voiceEn || patch.voiceEnabled !== undefined) assistant.prewarmVoices()
   assistant.emitStatus()
   return next
 }
@@ -363,7 +364,7 @@ function wireIpc() {
       return storageBytesCache.value
     }
     if (storageBytesInflight) return storageBytesInflight
-    storageBytesInflight = measureAppFolderBytesAsync(exeDir, dataDir(), configDir())
+    storageBytesInflight = measureAppFolderBytesAsync(app.isPackaged ? exeDir : '', dataDir(), configDir())
       .then((value) => {
         storageBytesCache = { value, at: Date.now() }
         return value

@@ -17,7 +17,6 @@ const TOOL_ICON: Record<string, typeof Wrench> = {
   grep: Search,
   webfetch: Globe,
   websearch: Globe,
-  jarvis_screenshot: Eye,
   jarvis_screen_text: Eye,
   jarvis_find_on_screen: Search,
   jarvis_ui_elements: Eye,

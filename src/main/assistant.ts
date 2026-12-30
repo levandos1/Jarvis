@@ -270,6 +270,10 @@ export class Assistant extends EventEmitter implements Hub {
 
   prewarmVoices() {
     const s = this.settings()
+    if (!s.voiceEnabled) {
+      if (this.f5.state !== 'off') this.f5.stop()
+      return
+    }
     for (const v of new Set([s.voiceRu, s.voiceEn])) this.tts.warm(v)
     void this.prepareAcks()
     if (!this.tts.isF5Voice(s.voiceRu) && !this.tts.isF5Voice(s.voiceEn) && this.f5.state !== 'off') this.f5.stop()

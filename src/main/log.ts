@@ -8,6 +8,8 @@ let oldFile = ''
 let stream: WriteStream | null = null
 let approxSize = 0
 let rotating = false
+const pendingLines: string[] = []
+const MAX_PENDING_LINES = 500
 
 export function logDir() {
   return join(app.getPath('userData'), 'logs')
@@ -31,6 +33,11 @@ function safeJson(a: unknown): string {
 function openStream() {
   stream = createWriteStream(file, { flags: 'a', encoding: 'utf8' })
   stream.on('error', () => {})
+  while (pendingLines.length > 0 && stream) {
+    const line = pendingLines.shift()!
+    stream.write(line)
+    approxSize += Buffer.byteLength(line)
+  }
 }
 
 function maybeRotate(extraBytes: number) {
@@ -40,19 +47,16 @@ function maybeRotate(extraBytes: number) {
   try {
     const prev = stream
     stream = null
-    prev?.end(() => {
+    const finish = () => {
       try {
         if (existsSync(file)) renameSync(file, oldFile)
       } catch {}
       approxSize = 0
       openStream()
       rotating = false
-    })
-    if (!prev) {
-      approxSize = 0
-      openStream()
-      rotating = false
     }
+    if (prev) prev.end(finish)
+    else finish()
   } catch {
     rotating = false
     if (!stream) openStream()
@@ -80,9 +84,11 @@ export function initLogging() {
     try {
       const msg = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : safeJson(a))).join(' ')
       const line = `${new Date().toISOString()} ${level} ${msg}\n`
-      if (stream) {
+      if (stream && !rotating) {
         stream.write(line)
         maybeRotate(Buffer.byteLength(line))
+      } else if (pendingLines.length < MAX_PENDING_LINES) {
+        pendingLines.push(line)
       }
     } catch {}
   }

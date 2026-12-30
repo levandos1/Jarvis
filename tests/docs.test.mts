@@ -4,12 +4,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import JSZip from 'jszip'
 import { buildDocx } from '../src/main/docs/docx.ts'
 import { buildPptx } from '../src/main/docs/pptx.ts'
 import { readDocument } from '../src/main/docs/read.ts'
 import { editDocx, editPptx } from '../src/main/docs/edit.ts'
 import { attr, decode, encode, splitBody } from '../src/main/docs/xml.ts'
-import { imageSize } from '../src/main/docs/spec.ts'
+import { imageSize, type DocSpec } from '../src/main/docs/spec.ts'
 import { COURSEWORK, DECK } from './fixtures/docs-specs.mts'
 
 const dir = mkdtempSync(join(tmpdir(), 'jarvis-docs-'))
@@ -144,4 +145,60 @@ test('docx: replace_text preserves literal $& and $1 patterns', async () => {
   await editDocx(p, [{ op: 'replace_text', find: 'PLACEHOLDER', replace: '$& and $1' }], out, join(dir, 'bak'))
   const t = await readDocument(out)
   assert.match(t, /price is \$& and \$1 today/)
+})
+
+test('docs edge cases: missing document.xml, w:sdt, PPTX/XLSX rels ordering, editPptx attrs & $, raw text cap', async () => {
+  // Missing word/document.xml
+  const broken = new JSZip()
+  broken.file('[Content_Types].xml', '<Types/>')
+  const brokenPath = join(dir, 'broken.docx')
+  writeFileSync(brokenPath, await broken.generateAsync({ type: 'nodebuffer' }))
+  await assert.rejects(() => readDocument(brokenPath), /missing word\/document\.xml/)
+
+  // <w:body attr>, <w:cr/>, <w:sdt>
+  const sdt = new JSZip()
+  sdt.file('word/document.xml', '<w:document><w:body w:attr="1"><w:p><w:r><w:t>Hello</w:t><w:cr/><w:t>World</w:t></w:r></w:p><w:sdt><w:sdtContent><w:p><w:r><w:t>Inside SDT</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>')
+  const sdtPath = join(dir, 'sdt.docx')
+  writeFileSync(sdtPath, await sdt.generateAsync({ type: 'nodebuffer' }))
+  const sdtOut = await readDocument(sdtPath)
+  assert.match(sdtOut, /Hello\nWorld/)
+  assert.match(sdtOut, /Inside SDT/)
+
+  // PPTX rels order (slide2 before slide1) + editPptx attrs & $1/$& + nested outPath
+  const pptx = new JSZip()
+  pptx.file('ppt/presentation.xml', '<p:presentation xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>')
+  pptx.file('ppt/_rels/presentation.xml.rels', '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>')
+  pptx.file('ppt/slides/slide1.xml', '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>SECOND_SLIDE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+  pptx.file('ppt/slides/slide2.xml', '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p attr="1"><a:r><a:t lang="ru">FIRST_SLIDE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+  const pptxPath = join(dir, 'reordered.pptx')
+  writeFileSync(pptxPath, await pptx.generateAsync({ type: 'nodebuffer' }))
+  const pptxOut = await readDocument(pptxPath)
+  assert.ok(pptxOut.indexOf('FIRST_SLIDE') < pptxOut.indexOf('SECOND_SLIDE'))
+  const nestedOut = join(dir, 'nested', 'dir', 'edited.pptx')
+  await editPptx(pptxPath, [{ op: 'replace_text', find: 'FIRST_SLIDE', replace: 'PRICE $1 & $&' }], nestedOut, join(dir, 'bak'))
+  assert.match(await readDocument(nestedOut), /PRICE \$1 & \$&/)
+
+  // XLSX rels + inlineStr multi-t + <f attr>
+  const xlsx = new JSZip()
+  xlsx.file('xl/workbook.xml', '<workbook><sheets><sheet name="Sales &amp; Co" sheetId="1" r:id="rId2"/></sheets></workbook>')
+  xlsx.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId2" Target="worksheets/sheet7.xml"/></Relationships>')
+  xlsx.file('xl/worksheets/sheet7.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><t>Hi </t></r><r><t>There</t></r></is></c><c r="B1"><f t="shared" si="0">SUM(A1:A2)</f><v>42</v></c></row></sheetData></worksheet>')
+  const xlsxPath = join(dir, 'test.xlsx')
+  writeFileSync(xlsxPath, await xlsx.generateAsync({ type: 'nodebuffer' }))
+  const xlsxOut = await readDocument(xlsxPath)
+  assert.match(xlsxOut, /Sales & Co/)
+  assert.match(xlsxOut, /A1=Hi There/)
+  assert.match(xlsxOut, /B1=42 \(=SUM\(A1:A2\)\)/)
+
+  // Raw text cap
+  const hugePath = join(dir, 'huge.txt')
+  writeFileSync(hugePath, 'A'.repeat(3_000_000))
+  const hugeOut = await readDocument(hugePath, 500)
+  assert.ok(hugeOut.length < 2000)
+  assert.match(hugeOut, /truncated/)
+})
+
+test('spec type import check', () => {
+  const s: DocSpec = { title: 'T', blocks: [] }
+  assert.equal(s.title, 'T')
 })
