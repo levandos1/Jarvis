@@ -355,7 +355,8 @@ export class Assistant extends EventEmitter implements Hub {
         this.emit('partial', e.text)
         break
       case 'debug':
-        if (e.gateHit || e.giga) console.log(`[speech] asr giga=${JSON.stringify(e.giga)} partial=${JSON.stringify(e.partial)} gateHit=${!!e.gateHit}`)
+        if (e.partial?.startsWith('[smart-turn]')) console.log(e.partial)
+        else if (e.gateHit || e.giga) console.log(`[speech] asr giga=${JSON.stringify(e.giga)} partial=${JSON.stringify(e.partial)} gateHit=${!!e.gateHit}`)
         break
       case 'wake':
         console.log('[speech] wake:', JSON.stringify(e.text))

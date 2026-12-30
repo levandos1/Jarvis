@@ -312,7 +312,7 @@ function applySettings(patch: Partial<Settings>) {
   const next = assistant.settingsStore.set(patch)
   broadcastSettings(next)
   const reloadAsr = (patch.sttModel !== undefined && patch.sttModel !== before.sttModel) || (patch.sttLanguage !== undefined && patch.sttLanguage !== before.sttLanguage)
-  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'bargeInMode' in patch) {
+  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'bargeInMode' in patch || 'smartTurnEnabled' in patch) {
     assistant.speech.updateConfig({ reloadAsr })
     if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
   }
@@ -631,6 +631,7 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
       if (installedOk) {
         invalidateStorageCache()
         if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
+        if (id === 'smart-turn-v3') assistant.speech.updateConfig({ reloadAsr: false })
         if (id === 'f5-jarvis-voice') {
           await refreshPythonStatus(true)
           const updated = assistant.activateCloneIfOffered()

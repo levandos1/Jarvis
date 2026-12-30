@@ -34,6 +34,16 @@ export const CATALOG: Def[] = [
     files: [{ url: `${GH}/silero_vad.onnx`, dest: 'vad/silero_vad.onnx' }]
   },
   {
+    id: 'smart-turn-v3',
+    name: 'Smart Turn v3 (semantic end-of-turn, 23 langs)',
+    kind: 'vad',
+    sizeMB: 9,
+    required: true,
+    note: 'Local 8 MB ONNX model that senses intonation and mid-sentence pauses (including Russian)',
+    check: 'vad/smart-turn-v3.2-cpu.onnx',
+    files: [{ url: 'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx', dest: 'vad/smart-turn-v3.2-cpu.onnx' }]
+  },
+  {
     id: 'wake-ru-zipformer',
     name: 'Wake-word listener (streaming RU zipformer)',
     kind: 'wake',
@@ -257,6 +267,7 @@ export function pathsFor(base: string) {
   }
   return {
     vad: sub('vad/silero_vad.onnx'),
+    smartTurn: sub('vad/smart-turn-v3.2-cpu.onnx'),
     wakeDir: firstDir(sub('wake'), 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8'),
     gigaDir: sub('stt/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16'),
     whisperDir: (kind: 'base' | 'small' | 'turbo') => sub(`stt/sherpa-onnx-whisper-${kind}`),

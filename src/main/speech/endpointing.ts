@@ -31,6 +31,12 @@ export const COMMAND_CAP_MS = 70_000
 export const WAKE_CAP_MS = 12_000
 export const ECHO_GUARD_MS = 300
 
+export const SMART_TURN_TRIGGER_MS = 380
+export const SMART_TURN_COMPLETE_PROB = 0.65
+export const SMART_TURN_INCOMPLETE_PROB = 0.35
+export const SMART_TURN_EXTRA_PATIENCE_MS = 1200
+export const SMART_TURN_MAX_END_MS = 2800
+
 export function computeEndMs(mode: SpeechMode, uttMs: number, wakeHit: boolean, bargeHit = false): number {
   if (mode === 'command') {
     return Math.min(COMMAND_END_MAX_MS, COMMAND_END_BASE_MS + uttMs * COMMAND_END_SLOPE)
@@ -73,20 +79,36 @@ export class UtteranceEndpointer {
   peak = 0
   quietRun = 0
   speechChunks = 0
+  extraPatienceMs = 0
 
   reset(): void {
     this.peak = 0
     this.quietRun = 0
     this.speechChunks = 0
+    this.extraPatienceMs = 0
+  }
+
+  setExtraPatience(ms: number): void {
+    this.extraPatienceMs = Math.max(0, ms)
+  }
+
+  clearExtraPatience(): void {
+    this.extraPatienceMs = 0
   }
 
   step(input: EndpointerInput): EndpointerStep {
     this.peak = Math.max(this.peak * PEAK_DECAY, input.rms)
     this.speechChunks++
     const quiet = isQuietFrame(input.detected, input.rms, this.peak)
-    this.quietRun = quiet ? this.quietRun + 1 : 0
+    if (quiet) {
+      this.quietRun++
+    } else {
+      this.quietRun = 0
+      this.extraPatienceMs = 0
+    }
     const uttMs = this.speechChunks * input.chunkMs
-    const endMs = computeEndMs(input.mode, uttMs, input.wakeHit, !!input.bargeHit)
+    const baseEndMs = computeEndMs(input.mode, uttMs, input.wakeHit, !!input.bargeHit)
+    const endMs = this.extraPatienceMs > 0 ? Math.min(SMART_TURN_MAX_END_MS, baseEndMs + this.extraPatienceMs) : baseEndMs
     const quietMs = this.quietRun * input.chunkMs
     const capMs = utteranceCapMs(input.mode, input.wakeHit)
     const shouldEnd = (quietMs >= endMs && uttMs > MIN_UTTERANCE_MS) || input.uttDurationMs > capMs

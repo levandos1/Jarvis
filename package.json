@@ -27,6 +27,7 @@
     "docx": "^9.14.0",
     "electron-updater": "^6.8.9",
     "jszip": "^3.10.2",
+    "onnxruntime-web": "^1.31.1",
     "opencode-ai": "^1.19.4",
     "pptxgenjs": "^4.0.1",
     "sherpa-onnx-node": "^1.13.8",
@@ -65,6 +66,7 @@
     "asarUnpack": [
       "node_modules/sherpa-onnx-node/**",
       "node_modules/sherpa-onnx-win-x64/**",
+      "node_modules/onnxruntime-web/dist/**",
       "node_modules/opencode-windows-x64/**",
       "node_modules/opencode-ai/**",
       "out/main/**"

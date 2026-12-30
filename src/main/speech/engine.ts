@@ -108,7 +108,16 @@ export class SpeechEngine extends EventEmitter {
       this.worker = null
       this.ready = false
     })
-    w.postMessage({ type: 'init', vad: p.vad, wakeDir: p.wakeDir, aliases: this.aliases(), wakeEnabled: s.wakeEnabled, bargeInMode: s.bargeInMode })
+    w.postMessage({
+      type: 'init',
+      vad: p.vad,
+      wakeDir: p.wakeDir,
+      aliases: this.aliases(),
+      wakeEnabled: s.wakeEnabled,
+      bargeInMode: s.bargeInMode,
+      smartTurnPath: existsSync(p.smartTurn) ? p.smartTurn : '',
+      smartTurnEnabled: s.smartTurnEnabled !== false
+    })
     return true
   }
 
@@ -309,7 +318,15 @@ export class SpeechEngine extends EventEmitter {
 
   updateConfig(opts: { reloadAsr?: boolean } = {}) {
     const s = this.getSettings()
-    this.worker?.postMessage({ type: 'config', aliases: this.aliases(), wakeEnabled: s.wakeEnabled, bargeInMode: s.bargeInMode })
+    const p = pathsFor(this.base)
+    this.worker?.postMessage({
+      type: 'config',
+      aliases: this.aliases(),
+      wakeEnabled: s.wakeEnabled,
+      bargeInMode: s.bargeInMode,
+      smartTurnPath: existsSync(p.smartTurn) ? p.smartTurn : '',
+      smartTurnEnabled: s.smartTurnEnabled !== false
+    })
     if (opts.reloadAsr !== false) this.killChild() // language / model choice changed: the next utterance starts a fresh child with the new settings
   }
 

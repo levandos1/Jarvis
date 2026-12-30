@@ -40,6 +40,7 @@ export interface Settings {
   followupSeconds: number
   bargeInMode: BargeInMode
   aecLoopback: boolean
+  smartTurnEnabled: boolean
   autoNewThreadMinutes: number
   /** unload the agent server after this many idle minutes (0 = keep it running) */
   agentIdleMinutes: number
@@ -93,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   followupSeconds: 7,
   bargeInMode: 'free',
   aecLoopback: true,
+  smartTurnEnabled: true,
   autoNewThreadMinutes: 45,
   agentIdleMinutes: 10,
   freeBlocked: {},

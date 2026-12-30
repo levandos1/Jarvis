@@ -318,6 +318,9 @@ export function SettingsPage() {
                   <Row label={t('settings.aecLoopback')} hint={t('settings.aecLoopbackHint')}>
                     <Switch on={s.aecLoopback !== false} onChange={(v) => patch({ aecLoopback: v })} />
                   </Row>
+                  <Row label={t('settings.smartTurn')} hint={t('settings.smartTurnHint')}>
+                    <Switch on={s.smartTurnEnabled !== false} onChange={(v) => patch({ smartTurnEnabled: v })} />
+                  </Row>
                   <Row label={t('settings.listenWindow')} hint={t('settings.listenWindowHint')}>
                     <Slider value={s.followupSeconds} min={3} max={15} step={1} onChange={(v) => patch({ followupSeconds: v })} />
                   </Row>
