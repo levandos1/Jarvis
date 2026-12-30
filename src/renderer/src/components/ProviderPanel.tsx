@@ -89,7 +89,6 @@ export function ProviderPanel() {
     setMsg('')
     try {
       await api.invoke('providers:disconnect', selected)
-      if (selected === 'opencode') await patch({ apiKey: '' })
       await load()
     } catch (e: any) {
       setMsg(String(e?.message || e))

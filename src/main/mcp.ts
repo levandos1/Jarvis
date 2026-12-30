@@ -13,7 +13,6 @@ import { Computer } from './computer'
 export interface Hub {
   settings(): Settings
   win: WinBridge
-  scanWin: WinBridge
   tmpDir: string
   memory: MemoryStore
   routines: RoutineStore
@@ -112,7 +111,6 @@ export class JarvisMcp {
   constructor(private hub: Hub) {
     this.computer = new Computer({
       win: hub.win,
-      scanWin: hub.scanWin,
       tmpDir: hub.tmpDir,
       highlight: (t, ttl) => hub.highlight(t, ttl),
       askVision: (jpeg, q) => hub.askVision(jpeg, q)

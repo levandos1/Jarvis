@@ -15,7 +15,7 @@ import { lstat, readdir } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
-import type { StorageMode, StorageMoveProgress } from '../shared/types'
+import type { StorageMoveProgress } from '../shared/types'
 import {
   CONFIG_ITEMS,
   HEAVY_DATA_DIRS,
@@ -24,9 +24,7 @@ import {
   isSubPath,
   rewriteVenvConfig,
   samePath,
-  validateAppMoveTarget,
-  validateMigrationTarget,
-  writeStoragePointer
+  validateAppMoveTarget
 } from './storage'
 
 const CONFIG_ITEMS_LOWER = new Set<string>(CONFIG_ITEMS.map((n) => n.toLowerCase()))
@@ -101,10 +99,6 @@ function sumDirBytes(dir: string, skipTopLevel: boolean): number {
     } catch {}
   }
   return total
-}
-
-export function measureDataDirBytes(dir: string): number {
-  return sumDirBytes(dir, true)
 }
 
 function sumDirExcluding(dir: string, skipAbs?: string): number {
@@ -386,107 +380,6 @@ async function copyDirRecursive(
   }
 }
 
-export async function migrateStorageData(opts: {
-  oldDir: string
-  newDir: string
-  exeDir: string
-  defaultUserData: string
-  onProgress?: (p: StorageMoveProgress) => void
-}): Promise<{ mode: StorageMode; via: 'exe' | 'redirect' }> {
-  const emit = (p: StorageMoveProgress) => opts.onProgress?.(p)
-  emit({ phase: 'preparing', copiedBytes: 0, totalBytes: 0, detail: 'Проверка места и прав…' })
-
-  const totalBytes = measureDataDirBytes(opts.oldDir)
-  const freeBytes = getDriveFreeBytes(opts.newDir)
-  const check = validateMigrationTarget(opts.oldDir, opts.newDir, totalBytes, freeBytes)
-  if (!check.ok) {
-    throw new Error(check.error)
-  }
-  if (!testDirWritable(opts.newDir)) {
-    throw new Error('TARGET_NOT_WRITABLE')
-  }
-
-  const createdTargetDir = !existsSync(opts.newDir)
-  mkdirSync(opts.newDir, { recursive: true })
-  let copiedBytes = 0
-  let lastEmit = 0
-  const addBytes = (delta: number, label: string) => {
-    copiedBytes += delta
-    const now = Date.now()
-    if (now - lastEmit >= 180 || copiedBytes >= totalBytes) {
-      lastEmit = now
-      emit({
-        phase: 'copying',
-        copiedBytes: Math.min(copiedBytes, Math.max(totalBytes, copiedBytes)),
-        totalBytes,
-        detail: label
-      })
-    }
-  }
-
-  try {
-    if (existsSync(opts.oldDir)) {
-      const topEntries = readdirSync(opts.oldDir)
-      for (const name of topEntries) {
-        const lower = name.toLowerCase()
-        if (TRANSIENT_TOP_LEVEL.has(lower)) continue
-        const src = join(opts.oldDir, name)
-        const dst = join(opts.newDir, name)
-        const st = lstatSync(src)
-        if (st.isSymbolicLink()) continue
-        const isOptional = OPTIONAL_TOP_LEVEL.has(lower)
-        const label = `Копирование ${name}…`
-        emit({ phase: 'copying', copiedBytes, totalBytes, detail: label })
-        if (st.isDirectory()) {
-          await copyDirRecursive(src, dst, (d) => addBytes(d, label), {
-            allowOptionalSkip: isOptional,
-            isCloneDir: lower === 'clone'
-          })
-        } else if (st.isFile()) {
-          try {
-            await copyFileStream(src, dst, (d) => addBytes(d, label))
-          } catch (e) {
-            if (!isOptional) throw e
-          }
-        }
-      }
-    }
-
-    emit({ phase: 'verifying', copiedBytes: totalBytes, totalBytes, detail: 'Проверка перенесённых файлов…' })
-    rewriteVenvConfig(opts.oldDir, opts.newDir)
-
-    if (existsSync(join(opts.oldDir, 'settings.json')) && !existsSync(join(opts.newDir, 'settings.json'))) {
-      throw new Error('VERIFY_MISSING_SETTINGS')
-    }
-    if (existsSync(join(opts.oldDir, 'models')) && !existsSync(join(opts.newDir, 'models'))) {
-      throw new Error('VERIFY_MISSING_MODELS')
-    }
-    const newPy = join(opts.newDir, 'clone', 'venv', 'Scripts', 'python.exe')
-    if (existsSync(newPy)) {
-      const pyCheck = spawnSync(newPy, ['-c', 'import sys; print(sys.version)'], {
-        timeout: 5000,
-        windowsHide: true,
-        encoding: 'utf8'
-      })
-      if (pyCheck.status !== 0) {
-        throw new Error('VERIFY_PYTHON_FAILED')
-      }
-    }
-
-    const pointer = writeStoragePointer(opts.exeDir, opts.defaultUserData, opts.newDir)
-    emit({ phase: 'restarting', copiedBytes: totalBytes, totalBytes, detail: 'Перезапуск Jarvis…' })
-    return pointer
-  } catch (e: any) {
-    if (createdTargetDir) {
-      try {
-        rmSync(opts.newDir, { recursive: true, force: true })
-      } catch {}
-    }
-    emit({ phase: 'error', copiedBytes: 0, totalBytes, error: String(e?.message || e) })
-    throw e
-  }
-}
-
 export async function migrateAppFolder(opts: {
   appDir: string
   oldDataDir: string
@@ -728,42 +621,6 @@ export function spawnPostQuitAppMoveFinish(opts: {
         J_REDIRECT: redirectPath
       }
     }
-  )
-  child.unref()
-}
-
-export function spawnPostQuitCleanupAndRelaunch(opts: {
-  pid: number
-  oldDir: string
-  exePath: string
-  args?: string[]
-  isPackaged: boolean
-}): void {
-  const esc = (s: string) => s.replace(/'/g, "''")
-  const scriptPath = join(tmpdir(), `jarvis-move-cleanup-${process.pid}-${Date.now()}.ps1`)
-  const argLine =
-    opts.args && opts.args.length
-      ? ` -ArgumentList @(${opts.args.map((a) => `'${esc(a)}'`).join(', ')})`
-      : ''
-  const launchLine = opts.isPackaged ? `Start-Process -FilePath '${esc(opts.exePath)}'${argLine}` : ''
-  const ps = [
-    `$targetPid = ${opts.pid}`,
-    `Wait-Process -Id $targetPid -Timeout 15 -ErrorAction SilentlyContinue`,
-    `Start-Sleep -Milliseconds 500`,
-    `$oldDir = '${esc(opts.oldDir)}'`,
-    `for ($i = 0; $i -lt 4; $i++) {`,
-    `  if (-not (Test-Path -LiteralPath $oldDir)) { break }`,
-    `  Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue`,
-    `  Start-Sleep -Milliseconds 500`,
-    `}`,
-    launchLine,
-    `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`
-  ].join('\r\n')
-  writeFileSync(scriptPath, ps, 'utf8')
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
   )
   child.unref()
 }

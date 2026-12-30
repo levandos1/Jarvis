@@ -6,7 +6,7 @@ import { imageSize, type DeckSpec, type DocSpec } from './spec'
 import { buildDocx } from './docx'
 import { buildPptx } from './pptx'
 import { specToHtml, htmlToPdf, docxToHtml } from './pdf'
-import { readDocument } from './read'
+import { loadZip, readDocument } from './read'
 import { editDocx, editPptx, type EditOp } from './edit'
 import { convertWithOffice, refreshToc, officeApps, type Target } from './office'
 import { renderMermaid, type DiagramTheme } from './diagram'
@@ -155,7 +155,7 @@ export async function editDocument(path: string, ops: EditOp[], o: { out?: strin
   let toc = ''
   if (ext === '.docx' && ops.some((x) => x.op !== 'replace_text')) {
     // headings may have moved: let Word rebuild the table of contents (only if the file has one)
-    const xml = await (await (await import('./read')).loadZip(out)).file('word/document.xml')?.async('string')
+    const xml = await (await loadZip(out)).file('word/document.xml')?.async('string')
     if (xml && /TOC \\o|w:sdtDocPart|TOC \\h/.test(xml)) {
       const ok = await Promise.race([refreshToc(out).catch(() => false), new Promise<boolean>((res) => setTimeout(() => res(false), 90_000))])
       toc = ok ? '\ntable of contents refreshed' : ''

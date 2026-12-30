@@ -20,8 +20,7 @@
     "install:f5": "powershell -ExecutionPolicy Bypass -File voice/install-f5.ps1",
     "dist": "npm run native && electron-vite build && electron-builder --win --x64",
     "test": "tsx --test tests/*.test.mts",
-    "native": "dotnet build native/JarvisNative -c Release -v q && node scripts/vendor.mjs",
-    "installer": "dotnet build native/JarvisInstaller -c Release -v q"
+    "native": "dotnet build native/JarvisNative -c Release -v q && node scripts/vendor.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
@@ -83,7 +82,6 @@
         "from": "resources",
         "to": ".",
         "filter": [
-          "bridge.ps1",
           "icon.png",
           "native/**",
           "vendor/**"
@@ -96,8 +94,6 @@
           "f5_server.py",
           "pronunciation.json",
           "install-f5.ps1",
-          "install-piper.ps1",
-          "install-clone.ps1",
           "f5_ru/vocab.txt",
           "ref/**",
           "piper/**"

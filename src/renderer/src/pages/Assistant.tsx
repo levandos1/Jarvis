@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowUp, Check, ChevronDown, History, MessageSquarePlus, Pencil, Trash2, Eye, FileText, Globe, Keyboard, Loader2, Mic, MousePointer2, Plus, Search, Square, Terminal, Wrench, Volume2, X, Brain, Zap, Crosshair } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, History, MessageSquarePlus, Pencil, Trash2, Eye, FileText, Globe, Keyboard, Loader2, Mic, MousePointer2, Search, Square, Terminal, Wrench, Volume2, X, Brain, Zap, Crosshair } from 'lucide-react'
 import type { AppStatus, ChatItem, ToolEvent } from '@shared/types'
 import { Orb } from '../components/Orb'
 import { Markdown } from '../components/Markdown'
@@ -105,7 +105,6 @@ function ThinkingPill({ item }: { item: Extract<ChatItem, { kind: 'thinking' }> 
 }
 
 function Message({ item }: { item: ChatItem }) {
-  const { t } = useT()
   switch (item.kind) {
     case 'user':
       return (
@@ -157,7 +156,6 @@ function Message({ item }: { item: ChatItem }) {
         </div>
       )
   }
-  void t
 }
 
 function relTime(ts: number, locale: string) {
@@ -366,7 +364,6 @@ export function AssistantPage() {
   const partial = useApp((s) => s.partial)
   const subtitle = useApp((s) => s.subtitle)
   const send = useApp((s) => s.send)
-  const reset = useApp((s) => s.resetChat)
   const [text, setText] = useState('')
   const [processOpen, setProcessOpen] = useState(false)
   const [narrow, setNarrow] = useState(false)

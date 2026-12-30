@@ -81,7 +81,6 @@ export class Opencode extends EventEmitter {
   private sessionId = ''
   private abortSSE: AbortController | null = null
   private roles = new Map<string, string>()
-  private partItem = new Map<string, string>()
   private partType = new Map<string, string>()
   private items = new Map<string, ChatItem>()
   private pendingPerms = new Map<string, { kind: 'permission' | 'question'; sessionID: string }>()
@@ -343,16 +342,10 @@ export class Opencode extends EventEmitter {
   private useSession(id: string) {
     this.sessionId = id
     this.items.clear()
-    this.partItem.clear()
     this.partType.clear()
     this.roles.clear()
     this.setBusy(false)
     this.emit('reset')
-  }
-
-  /** Reload the persisted conversation into ChatItems (for the UI after restart). */
-  async newSession() {
-    await this.newThread()
   }
 
   async history(): Promise<ChatItem[]> {

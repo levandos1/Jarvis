@@ -17,7 +17,7 @@ export type SpeechEvent =
   | { type: 'busy'; on: boolean }
   | { type: 'noResult' }
   | { type: 'mode'; mode: 'wake' | 'command'; timedOut?: boolean }
-  | { type: 'transcript'; text: string; raw: string; woke: boolean; ms: number; viaWake: boolean; lang: string }
+  | { type: 'transcript'; text: string; raw: string; ms: number; viaWake: boolean; lang: string }
 
 interface Job {
   id: number
@@ -303,11 +303,6 @@ export class SpeechEngine extends EventEmitter {
     const s = this.getSettings()
     this.worker?.postMessage({ type: 'config', aliases: this.aliases(), wakeEnabled: s.wakeEnabled })
     if (opts.reloadAsr !== false) this.killChild() // language / model choice changed: the next utterance starts a fresh child with the new settings
-  }
-
-  restart() {
-    this.dispose()
-    return this.start()
   }
 
   dispose() {

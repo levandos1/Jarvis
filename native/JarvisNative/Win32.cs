@@ -23,7 +23,6 @@ namespace JarvisNative
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
-        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int idx);
         [DllImport("user32.dll")] public static extern short VkKeyScan(char c);
         [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
@@ -41,7 +40,6 @@ namespace JarvisNative
 
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x80;
-        public const uint GW_OWNER = 4;
         public const int DWMWA_CLOAKED = 14;
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 

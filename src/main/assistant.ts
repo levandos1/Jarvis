@@ -1,19 +1,18 @@
 import { EventEmitter } from 'events'
 import { app, screen } from 'electron'
 import { join } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { spawn } from 'child_process'
-import { DEFAULT_SETTINGS } from '../shared/types'
 import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, Settings, ToolEvent } from '../shared/types'
 import { phraseScore, normalize } from '../shared/textmatch'
 import { SettingsStore, MemoryStore, RoutineStore, ThreadStore, dataDir } from './store'
 import { Opencode } from './opencode'
 import { JarvisMcp, Hub } from './mcp'
-import { WinBridge, hasNative } from './win'
+import { WinBridge } from './win'
 import { SpeechEngine, SpeechEvent } from './speech/engine'
 import { Tts, splitSentences, detectLang, speakable } from './tts'
 import { Overlay } from './overlay'
-import { XttsSidecar } from './xtts'
+import { F5Sidecar } from './f5'
 import { buildSystemExtra } from './agent-prompt'
 import { matchFast } from './fast-commands'
 import { pathsFor } from './models'
@@ -62,20 +61,17 @@ export class Assistant extends EventEmitter implements Hub {
   readonly routines = new RoutineStore()
   readonly threads = new ThreadStore()
   readonly win = new WinBridge()
-  /** the native helper serves requests concurrently, so one process does both jobs; the PowerShell fallback needs a second one */
-  readonly scanWin = hasNative() ? this.win : new WinBridge()
   readonly overlay = new Overlay()
   private grantedThreads = new Set<string>()
   readonly tmpDir = join(dataDir(), 'tmp')
   readonly speech: SpeechEngine
   readonly tts: Tts
-  readonly xtts = new XttsSidecar()
+  readonly f5 = new F5Sidecar()
   readonly mcp: JarvisMcp
   opencode!: Opencode
 
   state: AssistantState = 'idle'
   private speakingDepth = 0
-  private speakAbort = { aborted: false }
   private playResolvers = new Map<string, () => void>()
   private askResolve: ((a: string) => void) | null = null
   private askId = ''
@@ -132,10 +128,10 @@ export class Assistant extends EventEmitter implements Hub {
     this.tts = new Tts(
       { piperExe: pathsFor(base).piperExe, voice: (id) => pathsFor(base).voice(id) },
       join(this.tmpDir, 'tts'),
-      this.xtts
+      this.f5
     )
-    this.xtts.idleMinutes = this.settings().cloneIdleMinutes
-    this.xtts.on('state', (st) => {
+    this.f5.idleMinutes = this.settings().cloneIdleMinutes
+    this.f5.on('state', (st) => {
       this.emitStatus()
       if (st === 'ready' || st === 'error') this.clearVoiceLoading()
       if (st === 'ready') void this.prepareAcks()
@@ -230,9 +226,9 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   activateCloneIfOffered(): Settings | null {
-    if (!this.xtts.available() || this.settings().cloneOffered) return null
-    if (this.xtts.isCudaReady()) {
-      return this.settingsStore.set({ cloneOffered: true, voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' })
+    if (!this.f5.available() || this.settings().cloneOffered) return null
+    if (this.f5.isCudaReady()) {
+      return this.settingsStore.set({ cloneOffered: true, voiceRu: 'f5:jarvis', voiceEn: 'jarvis-high' })
     }
     return this.settingsStore.set({ cloneOffered: true })
   }
@@ -241,7 +237,7 @@ export class Assistant extends EventEmitter implements Hub {
     const s = this.settings()
     for (const v of new Set([s.voiceRu, s.voiceEn])) this.tts.warm(v)
     void this.prepareAcks()
-    if (!s.voiceRu.startsWith('xtts:') && !s.voiceEn.startsWith('xtts:') && this.xtts.state !== 'off') this.xtts.stop()
+    if (!this.tts.isF5Voice(s.voiceRu) && !this.tts.isF5Voice(s.voiceEn) && this.f5.state !== 'off') this.f5.stop()
   }
 
   // ---------------------------------------------------------------- status/state
@@ -260,7 +256,7 @@ export class Assistant extends EventEmitter implements Hub {
       speech: miss.length ? 'missing-models' : this.speech.ready ? 'ready' : 'loading',
       tts: this.tts.available(s.voiceEn) || this.tts.available(s.voiceRu) ? 'ready' : 'missing-voice',
       listeningForWake: this.speech.ready && s.wakeEnabled,
-      clone: this.xtts.state,
+      clone: this.f5.state,
       message: this.bannerMessage || undefined,
       activity: this.activity || undefined,
       steps: this.liveSteps.length ? this.liveSteps : undefined,
@@ -386,24 +382,8 @@ export class Assistant extends EventEmitter implements Hub {
       ...Assistant.TIME_ACK.day.ru,
       ...Assistant.TIME_ACK.day.en,
       ...Assistant.TIME_ACK.evening.ru,
-      ...Assistant.TIME_ACK.evening.en,
-      ...Assistant.REAL_ACK
+      ...Assistant.TIME_ACK.evening.en
     ]
-  }
-  /** Real lines from the Jarvis recordings (matched by transcript) — instant and authentic when the cloned voice is on. */
-  private static readonly REAL_ACK = ['да сэр', 'к вашим услугам сэр', 'всегда к вашим услугам сэр', 'как пожелаете']
-
-  private realAckClips(): { text: string; path: string }[] {
-    try {
-      const refs = this.xtts.paths().refs
-      const meta = JSON.parse(readFileSync(join(refs, 'metadata.json'), 'utf8')) as { file: string; text: string }[]
-      return meta
-        .filter((m) => Assistant.REAL_ACK.includes(normalize(m.text)))
-        .map((m) => ({ text: m.text, path: join(refs, m.file) }))
-        .filter((m) => existsSync(m.path))
-    } catch {
-      return []
-    }
   }
 
   private showVoiceLoading(lang: 'ru' | 'en') {
@@ -451,8 +431,7 @@ export class Assistant extends EventEmitter implements Hub {
       for (const lang of langs) {
         const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
         if (!this.tts.available(voice)) continue
-        if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') continue
-        if (lang === 'ru' && voice.startsWith('xtts:') && this.realAckClips().length) continue // real clips are used instead
+        if (this.tts.isF5Voice(voice) && this.f5.state !== 'ready') continue
         for (const line of [...Assistant.TIME_ACK[period][lang], ...Assistant.ACK[lang]]) {
           const key = `${voice}|${line}`
           if (this.ackCache.has(key)) continue
@@ -524,13 +503,7 @@ export class Assistant extends EventEmitter implements Hub {
     let started = false
     let playTimeout: NodeJS.Timeout | null = null
     try {
-      const real = lang === 'ru' && voice.startsWith('xtts:') ? this.realAckClips() : []
-      if (real.length) {
-        const pool = real.filter((r) => r.text !== this.lastAck)
-        const pick = pool[Math.floor(Math.random() * pool.length)] ?? real[0]
-        wav = readFileSync(pick.path)
-        label = pick.text
-      } else if (this.tts.available(voice)) {
+      if (this.tts.available(voice)) {
         const period = Assistant.dayPeriod()
         const longPause = !this.lastAckAt || Date.now() - this.lastAckAt > 20 * 60_000
         const useGreeting = longPause || Math.random() < 0.35
@@ -539,7 +512,7 @@ export class Assistant extends EventEmitter implements Hub {
         const line = lines[Math.floor(Math.random() * lines.length)] ?? source[0]
         wav = this.ackCache.get(`${voice}|${line}`)
         if (!wav) {
-          if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+          if (this.tts.isF5Voice(voice) && this.f5.state !== 'ready') {
             this.showVoiceLoading(lang)
             return
           }
@@ -657,7 +630,7 @@ export class Assistant extends EventEmitter implements Hub {
 
     const curS = this.settings()
     const targetVoice = this.lastLang === 'ru' ? curS.voiceRu : curS.voiceEn
-    if (curS.voiceEnabled && targetVoice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+    if (curS.voiceEnabled && this.tts.isF5Voice(targetVoice) && this.f5.state !== 'ready') {
       const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
       this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
       this.showVoiceLoading(this.lastLang)
@@ -900,10 +873,10 @@ export class Assistant extends EventEmitter implements Hub {
 
   private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
     // Never fall back to Piper while Jarvis's main voice is loading
-    if (chunk.voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+    if (this.tts.isF5Voice(chunk.voice) && this.f5.state !== 'ready') {
       this.showVoiceLoading(chunk.lang)
       try {
-        await this.xtts.ensure()
+        await this.f5.ensure()
         this.clearVoiceLoading()
       } catch (e) {
         this.clearVoiceLoading()
@@ -1032,7 +1005,6 @@ export class Assistant extends EventEmitter implements Hub {
   stopSpeaking() {
     this.ackGuard.interrupt()
     this.sayEpoch++ // also cancels lines that are still queued
-    this.speakAbort.aborted = true
     for (const c of this.speechQueue.splice(0)) c.done()
     this.emit('stopPlayback')
     for (const [, r] of this.playResolvers) r()
@@ -1221,7 +1193,7 @@ export class Assistant extends EventEmitter implements Hub {
         // the model forgot to talk during a long task: say something short ourselves
         const quiet = Date.now() - this.lastSpeechAt
         if (this.lastWasVoice && this.speakingDepth === 0 && !this.askResolve && quiet > 16000 && this.opencode.isBusy) {
-          void this.say(this.toolLabel(name, t, true))
+          void this.say(this.toolLabel(name, t, true), [], { silent: true })
         }
       }
     } else if (this.opencode.isBusy) {
@@ -1464,9 +1436,8 @@ export class Assistant extends EventEmitter implements Hub {
   async dispose() {
     this.speech.dispose()
     this.tts.dispose()
-    this.xtts.stop()
+    this.f5.stop()
     this.win.dispose()
-    this.scanWin.dispose()
     this.overlay.dispose()
     this.mcp.stop()
     await this.opencode?.stop()
@@ -1478,8 +1449,6 @@ function psQuote(s: string) {
 }
 
 function wavMillis(wav: Buffer): number {
-  // mp3 from the free voice server (64 kbit/s)
-  if (wav.toString('ascii', 0, 3) === 'ID3' || (wav[0] === 0xff && (wav[1] & 0xe0) === 0xe0)) return Math.round((wav.length / 8000) * 1000)
   try {
     const rate = wav.readUInt32LE(24)
     const byteRate = wav.readUInt32LE(28) || rate * 2

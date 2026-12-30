@@ -22,12 +22,12 @@ function freePort(): Promise<number> {
 }
 
 /**
- * Optional local GPU voice engine (F5-TTS_RUSSIAN v2 + RUAccent, or legacy XTTS-v2) running as a Python sidecar.
+ * Optional local GPU/CPU voice engine (F5-TTS_RUSSIAN v2 + RUAccent) running as a Python sidecar.
  * Layout, first match wins:
  *   <userData>/clone/{venv, f5_server.py, f5_ru/model_v2.safetensors, refs}  — installed copy (install-f5.ps1)
  *   <app>/voice/{.venv, f5_server.py, f5_ru/model_v2.safetensors, dataset|ref} — development checkout
  */
-export class XttsSidecar extends EventEmitter {
+export class F5Sidecar extends EventEmitter {
   state: CloneState = 'off'
   private proc: ChildProcess | null = null
   private port = 0
@@ -78,9 +78,9 @@ export class XttsSidecar extends EventEmitter {
       }
     }
     return {
-      python: pick(join(user, 'venv', 'Scripts', 'python.exe'), join(dev, '.venv', 'Scripts', 'python.exe')),
-      script: pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py')),
-      refs: hasWav(join(user, 'refs')) ? join(user, 'refs') : devRefs
+      python: join(user, 'venv', 'Scripts', 'python.exe'),
+      script: userF5,
+      refs: join(user, 'refs')
     }
   }
 
@@ -135,7 +135,7 @@ export class XttsSidecar extends EventEmitter {
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\\.py|f5_server\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'f5_server\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
           ],
           { windowsHide: true, stdio: 'ignore' }
         )
@@ -198,7 +198,7 @@ export class XttsSidecar extends EventEmitter {
     }
     const proc = spawn(
       p.python,
-      [p.script, '--refs', p.refs, '--port', String(this.port), '--eq', '0.5', '--parent', String(process.pid), '--token', this.authToken],
+      [p.script, '--refs', p.refs, '--port', String(this.port), '--parent', String(process.pid), '--token', this.authToken],
       {
         windowsHide: true,
         env
@@ -284,7 +284,7 @@ export class XttsSidecar extends EventEmitter {
       body: JSON.stringify({ text, lang, speed }),
       signal: AbortSignal.timeout(60_000)
     })
-    if (!res.ok) throw new Error('xtts: ' + (await res.text()).slice(0, 200))
+    if (!res.ok) throw new Error('f5: ' + (await res.text()).slice(0, 200))
     return Buffer.from(await res.arrayBuffer())
   }
 

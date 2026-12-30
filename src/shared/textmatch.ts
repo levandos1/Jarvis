@@ -2,7 +2,7 @@
 // Pure functions — no Node/Electron APIs — so they can run in the speech worker too.
 
 const TRANSLIT: [RegExp, string][] = [
-  [/dzh|j(?=[aeiouy])/g, 'дж'],
+  [/dzh/g, 'дж'],
   [/sh/g, 'ш'],
   [/ch/g, 'ч'],
   [/ts/g, 'ц'],
@@ -95,8 +95,6 @@ export interface WakeHit {
   score: number
 }
 
-const GREETINGS = new Set(['эй', 'хей', 'hey', 'ok', 'окей', 'ладно', 'привет', 'слушай', 'йо'])
-
 /**
  * Looks for a wake alias within the first few tokens of `text`.
  * sensitivity 0..1 — higher accepts looser matches.
@@ -166,10 +164,6 @@ export function stripWake(text: string, aliases: string[], sensitivity = 0.6, th
   while (rest.length && /^[,.:;!?—-]+$/.test(rest[0])) rest = rest.slice(1)
   const cmd = rest.join(' ').replace(/^[,.:;!?—\s-]+/, '').trim()
   return { command: cmd, hit }
-}
-
-export function isGreeting(tok: string) {
-  return GREETINGS.has(tok)
 }
 
 /** Match a spoken command against a routine trigger phrase. Returns similarity 0..1. */

@@ -20,7 +20,7 @@ export interface Def {
   check: string
   localFiles?: { from: string; dest: string }[]
   files?: { url: string; dest: string }[]
-  archive?: { url: string; type: 'tar' | 'zip'; into: string; stripTop?: boolean }
+  archive?: { url: string; type: 'tar' | 'zip'; into: string }
 }
 
 export const CATALOG: Def[] = [
@@ -58,7 +58,7 @@ export const CATALOG: Def[] = [
     kind: 'stt',
     sizeMB: 156,
     required: true,
-    note: 'Used automatically when Whisper detects Russian',
+    note: 'Primary Russian recogniser (runs first on every utterance)',
     check: 'stt/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16',
     archive: { url: `${GH}/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16.tar.bz2`, type: 'tar', into: 'stt' }
   },

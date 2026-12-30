@@ -1,5 +1,5 @@
-import { execFile, spawnSync } from 'child_process'
-import { existsSync, readdirSync, statSync } from 'fs'
+import { execFile } from 'child_process'
+import { existsSync } from 'fs'
 import { readdir, stat } from 'fs/promises'
 import { join } from 'path'
 import { promisify } from 'util'
@@ -111,106 +111,6 @@ export function evaluatePythonCandidates(candidates: PythonCandidate[]): PythonS
     found: [],
     reason: `Python 3.${PYTHON_MIN_MINOR}–3.${PYTHON_MAX_MINOR} (x64) not found`
   }
-}
-
-function scanPortablePython(root: string, maxDepth = 2): string[] {
-  const out: string[] = []
-  if (!existsSync(root)) return out
-  const walk = (dir: string, depth: number) => {
-    let entries: string[]
-    try {
-      entries = readdirSync(dir)
-    } catch {
-      return
-    }
-    for (const name of entries) {
-      const full = join(dir, name)
-      try {
-        const st = statSync(full)
-        if (st.isFile() && name.toLowerCase() === 'python.exe') {
-          out.push(full)
-        } else if (st.isDirectory() && depth < maxDepth) {
-          walk(full, depth + 1)
-        }
-      } catch {}
-    }
-  }
-  walk(root, 0)
-  return out
-}
-
-function probeExecutable(exe: string, source: PythonCandidate['source']): PythonCandidate | null {
-  if (!exe || WINDOWS_APPS_RE.test(exe) || !existsSync(exe)) return null
-  try {
-    const res = spawnSync(
-      exe,
-      ['-c', 'import sys, platform; print(f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}|{platform.architecture()[0]}|{platform.machine()}")'],
-      { timeout: 3000, windowsHide: true, encoding: 'utf8' }
-    )
-    if (res.status !== 0 || !res.stdout) return null
-    const line = res.stdout.trim().split(/\r?\n/).pop() || ''
-    const [verRaw = '', bitsRaw = '', machRaw = ''] = line.split('|')
-    const parsed = parsePythonVersion(verRaw)
-    if (!parsed) return null
-    let arch: PythonCandidate['arch'] = 'unknown'
-    if (bitsRaw === '64bit' && /amd64|x86_64|x64/i.test(machRaw)) arch = 'x64'
-    else if (/arm64|aarch64/i.test(machRaw)) arch = 'arm64'
-    else if (bitsRaw === '32bit') arch = 'x86'
-    return { path: exe, ...parsed, arch, source }
-  } catch {
-    return null
-  }
-}
-
-export function detectPython(base: string, opts?: { includeDev?: boolean; devVoiceDir?: string }): PythonStatus {
-  const targets: { path: string; source: PythonCandidate['source'] }[] = []
-  const seen = new Set<string>()
-  const add = (p: string, source: PythonCandidate['source']) => {
-    const trimmed = p.trim()
-    if (!trimmed || WINDOWS_APPS_RE.test(trimmed)) return
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) return
-    seen.add(key)
-    targets.push({ path: trimmed, source })
-  }
-
-  // 1. Jarvis AppData venv & portable Python
-  add(join(base, 'clone', 'venv', 'Scripts', 'python.exe'), 'jarvis-venv')
-  for (const p of scanPortablePython(join(base, 'clone', '.python'))) add(p, 'jarvis-portable')
-
-  // 2. Development checkout (never checked in packaged builds)
-  if (opts?.includeDev && opts?.devVoiceDir) {
-    add(join(opts.devVoiceDir, '.venv', 'Scripts', 'python.exe'), 'jarvis-venv')
-    for (const p of scanPortablePython(join(opts.devVoiceDir, '.python'))) add(p, 'jarvis-portable')
-  }
-
-  // 3. Windows Python launcher (py -0p)
-  try {
-    const pyRes = spawnSync('py', ['-0p'], { timeout: 3000, windowsHide: true, encoding: 'utf8' })
-    if (pyRes.status === 0 && pyRes.stdout) {
-      for (const p of parsePyLauncherOutput(pyRes.stdout)) add(p, 'system-py')
-    }
-  } catch {}
-
-  // 4. python / python3 on PATH
-  for (const cmd of ['python', 'python3']) {
-    try {
-      const wRes = spawnSync('where.exe', [cmd], { timeout: 3000, windowsHide: true, encoding: 'utf8' })
-      if (wRes.status === 0 && wRes.stdout) {
-        for (const line of wRes.stdout.split(/\r?\n/)) {
-          const p = line.trim()
-          if (p.toLowerCase().endsWith('.exe')) add(p, 'system-path')
-        }
-      }
-    } catch {}
-  }
-
-  const candidates: PythonCandidate[] = []
-  for (const t of targets) {
-    const c = probeExecutable(t.path, t.source)
-    if (c) candidates.push(c)
-  }
-  return evaluatePythonCandidates(candidates)
 }
 
 async function scanPortablePythonAsync(root: string, maxDepth = 2): Promise<string[]> {

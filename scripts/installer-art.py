@@ -7,6 +7,7 @@ Outputs:
 """
 from __future__ import annotations
 
+import argparse
 import math
 from pathlib import Path
 from typing import Tuple
@@ -15,7 +16,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "build"
-PREVIEW_DIR = Path(r"C:\Users\Levandos\.gemini\antigravity\brain\60b12829-604d-43bb-9a8a-bef1625e900c\scratch")
 
 TAU = math.pi * 2.0
 
@@ -539,8 +539,11 @@ def render_header() -> Image.Image:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--preview-dir", type=Path, default=None, help="Optional folder for 2x PNG previews")
+    args = ap.parse_args()
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
 
     sidebar = render_sidebar()
     header = render_header()
@@ -550,13 +553,14 @@ def main() -> None:
     sidebar.save(sidebar_bmp, format="BMP")
     header.save(header_bmp, format="BMP")
 
-    # Save crisp 2x preview PNGs for visual inspection
-    sidebar.resize((sidebar.width * 2, sidebar.height * 2), Image.Resampling.NEAREST).save(
-        PREVIEW_DIR / "sidebar-preview.png"
-    )
-    header.resize((header.width * 2, header.height * 2), Image.Resampling.NEAREST).save(
-        PREVIEW_DIR / "header-preview.png"
-    )
+    if args.preview_dir is not None:
+        args.preview_dir.mkdir(parents=True, exist_ok=True)
+        sidebar.resize((sidebar.width * 2, sidebar.height * 2), Image.Resampling.NEAREST).save(
+            args.preview_dir / "sidebar-preview.png"
+        )
+        header.resize((header.width * 2, header.height * 2), Image.Resampling.NEAREST).save(
+            args.preview_dir / "header-preview.png"
+        )
 
     print(f"sidebar: {sidebar.size} mode={sidebar.mode} bytes={sidebar_bmp.stat().st_size}")
     print(f"header:  {header.size} mode={header.mode} bytes={header_bmp.stat().st_size} pixel0={header.getpixel((0, 0))}")

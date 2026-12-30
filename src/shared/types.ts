@@ -363,6 +363,5 @@ export const IPC = {
   toggleListen: 'listen:toggle',
   window: 'window:action',
   openPath: 'shell:openPath',
-  captureForUi: 'ui:capture',
   subtitle: 'hud:subtitle'
 } as const

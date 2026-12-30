@@ -3,7 +3,7 @@ import { Bot, Plug, Download, Eye, FolderOpen, Info, Loader2, Mic, SlidersHorizo
 import type { Settings, UpdateState } from '@shared/types'
 import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
-import { ProviderPanel, openUrl } from '../components/ProviderPanel'
+import { ProviderPanel } from '../components/ProviderPanel'
 import { ConnectorsPanel } from '../components/ConnectorsPanel'
 
 type Tab = 'general' | 'agent' | 'connectors' | 'listening' | 'voice' | 'models' | 'about'
@@ -19,14 +19,14 @@ const TABS: { id: Tab; icon: typeof Bot; label: string; desc: string }[] = [
 
 const ACCENTS = ['#38d6ff', '#3df0a8', '#ffb84d', '#ff6b35', '#ff5a5f', '#5c8aff', '#a3ff4d', '#e4edf7']
 
-function Row({ label, hint, children, col, wide }: { label: string; hint?: string; children: ReactNode; col?: boolean; wide?: boolean }) {
+function Row({ label, hint, children, col }: { label: string; hint?: string; children: ReactNode; col?: boolean }) {
   return (
     <div className={'row' + (col ? ' col' : '')}>
       <div className="lbl">
         <b>{label}</b>
         {hint && <small>{hint}</small>}
       </div>
-      <div className={'ctl' + (wide ? ' wide' : '')}>{children}</div>
+      <div className="ctl">{children}</div>
     </div>
   )
 }
@@ -229,14 +229,11 @@ export function SettingsPage() {
   const storage = useApp((x) => x.storage)
   const storageMove = useApp((x) => x.storageMove)
   const loadStorage = useApp((x) => x.loadStorage)
-  const fetchModels = useApp((x) => x.fetchModels)
   const download = useApp((x) => x.downloadAssets)
   const [moveTarget, setMoveTarget] = useState('')
   const [moveErr, setMoveErr] = useState('')
   const [movingStorage, setMovingStorage] = useState(false)
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
-  const [keyDraft, setKeyDraft] = useState(s.apiKey)
-  const [fetching, setFetching] = useState(false)
   const [ocr, setOcr] = useState('')
   const [extra, setExtra] = useState<{ id: string; name: string; lang: 'ru' | 'en' | 'both' }[]>([])
   const [info, setInfo] = useState<any>(null)
@@ -299,7 +296,6 @@ export function SettingsPage() {
       void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
     }
   }, [tab, loadStorage])
-  useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
   useEffect(() => {
     if (tab !== 'voice' && tab !== 'models') return
     void api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
@@ -308,7 +304,7 @@ export function SettingsPage() {
   const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.id !== 'f5-jarvis-voice' && a.installed)
   const ruVoices = voices.filter((v) => v.id.startsWith('ru_') || v.id.includes('-ru'))
   const enVoices = voices.filter((v) => v.id.startsWith('jarvis'))
-  const hasF5 = extra.some((x) => x.id.startsWith('xtts'))
+  const hasF5 = extra.some((x) => x.id.startsWith('f5:') || x.id.startsWith('xtts:'))
   const f5Prog = progress['f5-jarvis-voice']
   const f5Busy = !!(f5Prog && (f5Prog.phase === 'downloading' || f5Prog.phase === 'extracting' || f5Prog.phase === 'installing'))
   const f5Pct = f5Prog && f5Prog.total ? Math.min(100, Math.round((f5Prog.received / f5Prog.total) * 100)) : 0
@@ -325,10 +321,7 @@ export function SettingsPage() {
   const preview = (voice: string, text: string) => api.invoke('voice:preview', text, voice)
 
   const modelList = models.length ? models : []
-  const has = (id: string) => modelList.some((m) => m.id === id)
-
   const cur = TABS.find((x) => x.id === tab)!
-  const engine = s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'
 
   return (
     <div className="page">
@@ -545,12 +538,12 @@ export function SettingsPage() {
                   {hasF5 ? (
                     <Row label={t('voice.localEngine')}>
                       <Seg
-                        value={s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
+                        value={s.voiceRu.startsWith('f5:') || s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
                         options={[
                           ['piper', t('settings.engine.piper')],
                           ['clone', t('settings.engine.clone')]
                         ]}
-                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' } : { voiceRu: 'ru_RU-jarvis-medium', voiceEn: 'jarvis-high' })}
+                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'f5:jarvis', voiceEn: 'jarvis-high' } : { voiceRu: 'ru_RU-jarvis-medium', voiceEn: 'jarvis-high' })}
                       />
                     </Row>
                   ) : (
@@ -662,7 +655,7 @@ export function SettingsPage() {
                   <Row label={t('settings.fx')}>
                     <Switch on={s.voiceFx} onChange={(v) => patch({ voiceFx: v })} />
                   </Row>
-                  {extra.some((v) => v.id.startsWith('xtts')) && (
+                  {hasF5 && (
                     <Row label={t('settings.cloneIdle')} hint={t('settings.cloneIdleHint')}>
                       <Slider value={s.cloneIdleMinutes} min={0} max={60} step={5} onChange={(v) => patch({ cloneIdleMinutes: v })} />
                     </Row>

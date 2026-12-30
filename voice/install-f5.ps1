@@ -455,4 +455,4 @@ if (-not $Dev -and $env:UV_CACHE_DIR -and (Test-Path -LiteralPath $env:UV_CACHE_
 }
 
 Emit-Stage 100 'Ready'
-Write-Host "Done! Restart Jarvis and select F5 (xtts:jarvis) or Piper (ru_RU-jarvis-medium) in Settings > Voice."
+Write-Host "Done! Restart Jarvis and select F5 (f5:jarvis) or Piper (ru_RU-jarvis-medium) in Settings > Voice."

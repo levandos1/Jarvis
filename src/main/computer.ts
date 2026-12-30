@@ -41,7 +41,6 @@ export interface Scan {
 
 export interface ComputerHub {
   win: WinBridge
-  scanWin: WinBridge
   tmpDir: string
   highlight(targets: HighlightTarget[], ttlMs?: number): void
   askVision(jpeg: Buffer, question: string): Promise<string>
@@ -129,7 +128,7 @@ export class Computer {
     const shot = await this.capture()
     const [ocr, uia] = await Promise.all([
       o.ocr === false ? null : this.hub.win.call<OcrResult>('ocr', { path: shot.path, ox: shot.x, oy: shot.y }, 30000).catch(() => null),
-      o.uia === false || !fg.hwnd ? null : this.hub.scanWin.call<{ window: string; elements: UiaElement[] }>('uia', { hwnd: fg.hwnd, max: 260 }, 25000).catch(() => null)
+      o.uia === false || !fg.hwnd ? null : this.hub.win.call<{ window: string; elements: UiaElement[] }>('uia', { hwnd: fg.hwnd, max: 260 }, 25000).catch(() => null)
     ])
     if (!o.keepShot) rmSync(shot.path, { force: true })
     const screen = { x: shot.x, y: shot.y, w: shot.w, h: shot.h }
@@ -281,7 +280,7 @@ export class Computer {
     if (m.src === 'uia' && m.uiaId && kind === 'click' && m.type !== 'Edit' && m.type !== 'Document') {
       let usable = false
       try {
-        const r = await this.hub.scanWin.call<{ done: string }>('uia_invoke', { id: m.uiaId }, 8000)
+        const r = await this.hub.win.call<{ done: string }>('uia_invoke', { id: m.uiaId }, 8000)
         this.hub.highlight([{ x: m.x, y: m.y, w: m.w, h: m.h, label: m.text.slice(0, 40) }], 800)
         return `activated via accessibility (${r.done}, no mouse)`
       } catch (e: any) {

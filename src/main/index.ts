@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, desktopCapturer } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron'
 import { dirname, join } from 'path'
 import { existsSync } from 'fs'
 import { IPC, type PythonStatus, type Settings, type SetupProgress, type StorageInfo, type StoragePickResult } from '../shared/types'
@@ -40,7 +40,6 @@ if (migratedConfigs.length) {
   console.log(`[storage] migrated configs to AppData: ${migratedConfigs.join(', ')}`)
 }
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
-app.commandLine.appendSwitch('js-flags', '--expose-gc') // lets the speech worker hand model memory back when idle
 // memory: network and audio services run inside the main process instead of two extra processes.
 // (No process-per-site: sharing one renderer between the opaque main window and the transparent HUD / overlay makes
 // those windows paint an opaque background on Windows — the whole screen went dark during computer use.)
@@ -81,7 +80,6 @@ function showUpdateWindow() {
   updateWin.on('closed', () => (updateWin = null))
 }
 const updater = new Updater({ show: showUpdateWindow })
-let quitting = false
 
 const all = () => [mainWin, hudWin, updateWin].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
 const broadcast = (ch: string, ...args: unknown[]) => all().forEach((w) => w.webContents.send(ch, ...args))
@@ -278,7 +276,6 @@ function buildTray() {
       {
         label: 'Quit',
         click: () => {
-          quitting = true
           app.quit()
         }
       }
@@ -310,7 +307,7 @@ function applySettings(patch: Partial<Settings>) {
     hudSig = ''
     syncHud()
   }
-  if (patch.cloneIdleMinutes !== undefined) assistant.xtts.idleMinutes = patch.cloneIdleMinutes
+  if (patch.cloneIdleMinutes !== undefined) assistant.f5.idleMinutes = patch.cloneIdleMinutes
   if (patch.voiceRu || patch.voiceEn) assistant.prewarmVoices()
   assistant.emitStatus()
   return next
@@ -323,7 +320,6 @@ function wireIpc() {
   ipcMain.handle(IPC.chatHistory, () => assistant.opencode.history())
   ipcMain.handle(IPC.sendText, (_e, text: string) => assistant.handleCommand(text, 'text'))
   ipcMain.handle(IPC.abort, () => assistant.abortTask())
-  ipcMain.handle(IPC.chatReset, () => assistant.opencode.newThread())
   ipcMain.handle(IPC.threads, () => assistant.threads.state())
   ipcMain.handle(IPC.threadNew, () => assistant.opencode.newThread())
   ipcMain.handle(IPC.threadSwitch, (_e, id: string) => assistant.opencode.switchThread(id))
@@ -414,7 +410,6 @@ function wireIpc() {
         newAppDir: result.newAppDir,
         defaultAppData
       })
-      quitting = true
       setTimeout(() => app.quit(), 250)
       return result
     } catch (e) {
@@ -441,7 +436,6 @@ function wireIpc() {
   ipcMain.handle(IPC.memoryPin, (_e, id: string, pinned: boolean) => assistant.memory.pin(id, pinned))
 
   ipcMain.handle(IPC.openPath, (_e, p: string) => shell.openPath(p))
-  ipcMain.handle('app:dataDir', () => dataDir())
   ipcMain.handle('app:openLogs', () => shell.openPath(logDir()))
   // only ever opens plain https links (key pages) in the user's browser
   ipcMain.handle('app:openUrl', (_e, url: string) => (/^https:\/\//.test(String(url)) ? shell.openExternal(url) : undefined))
@@ -455,10 +449,6 @@ function wireIpc() {
   ipcMain.handle('connectors:auth', (_e, id: string) => assistant.opencode.mcpAuthenticate(String(id)))
   ipcMain.handle('connectors:reconnect', async (_e, id: string) => {
     await assistant.opencode.mcpReconnect(String(id))
-    return assistant.opencode.mcpStatus()
-  })
-  ipcMain.handle('connectors:signout', async (_e, id: string) => {
-    await assistant.opencode.mcpSignOut(String(id))
     return assistant.opencode.mcpStatus()
   })
   ipcMain.handle('providers:list', async () => {
@@ -488,24 +478,19 @@ function wireIpc() {
       status: st,
       model: assistant.settings().model,
       assets: listAssets(dataDir()).filter((a) => a.installed).map((a) => a.id),
-      cloneAvailable: assistant.xtts.available(),
+      cloneAvailable: assistant.f5.available(),
       asrLoaded: assistant.speech.asrLoaded,
       mainRssMB: Math.round(mem.rss / 1048576)
     }
   })
-  ipcMain.handle(IPC.captureForUi, async () => {
-    const img = await mainWin?.webContents.capturePage()
-    return img?.toPNG()
-  })
   ipcMain.handle('voice:extra', () => {
     const out: { id: string; name: string; lang: 'ru' | 'en' | 'both' }[] = []
-    if (assistant.xtts.available()) out.push({ id: 'xtts:jarvis', name: 'Джарвис — F5-TTS v2 (локальный, RU + EN)', lang: 'both' })
+    if (assistant.f5.available()) out.push({ id: 'f5:jarvis', name: 'Джарвис — F5-TTS v2 (локальный, RU + EN)', lang: 'both' })
     return out
   })
   ipcMain.handle('voice:preview', async (_e, text: string, voice: string) => {
     const lang = /[а-яё]/i.test(text) ? 'ru' : 'en'
     const wav = await assistant.tts.synth(text, voice, assistant.settings().voiceSpeed, lang)
-    toUi('noop')
     hudWin?.webContents.send(IPC.ttsPlay, { id: 'preview-' + Date.now(), wav, fx: assistant.settings().voiceFx, volume: assistant.settings().voiceVolume })
   })
   let ocrLangsCache: string | null = null
@@ -666,7 +651,6 @@ function wireAssistantEvents() {
 let disposedOnQuit = false
 app.on('second-instance', showMain)
 app.on('before-quit', (e) => {
-  quitting = true
   if (disposedOnQuit || !assistant) return
   e.preventDefault()
   disposedOnQuit = true

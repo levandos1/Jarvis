@@ -1,8 +1,7 @@
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { join, dirname } from 'path'
-import { EventEmitter } from 'events'
-import type { XttsSidecar } from './xtts'
+import type { F5Sidecar } from './f5'
 import { resourcePath } from './paths'
 import { preparePiperRuText } from './tts-ru'
 
@@ -117,35 +116,30 @@ class PiperVoice {
   }
 }
 
-export interface SpeakRequest {
-  id: string
-  text: string
-  lang: 'ru' | 'en'
-  voice: string
-  speed: number
-}
-
-export class Tts extends EventEmitter {
+export class Tts {
   private voices = new Map<string, PiperVoice>()
 
   constructor(
     private paths: { piperExe: string; voice: (id: string) => string },
     private tmpRoot: string,
-    private xtts?: XttsSidecar
+    private f5?: F5Sidecar
   ) {
-    super()
     rmSync(tmpRoot, { recursive: true, force: true })
     mkdirSync(tmpRoot, { recursive: true })
   }
 
+  isF5Voice(voiceId: string) {
+    return voiceId.startsWith('f5:') || voiceId.startsWith('xtts:')
+  }
+
   available(voiceId: string) {
-    if (voiceId.startsWith('xtts:')) return !!this.xtts?.available()
+    if (this.isF5Voice(voiceId)) return !!this.f5?.available()
     return existsSync(this.paths.piperExe) && existsSync(this.paths.voice(voiceId))
   }
 
   /** Synthesise one sentence → returns audio bytes (wav). */
   async synth(text: string, voiceId: string, speed = 1, lang: 'ru' | 'en' = 'ru'): Promise<Buffer> {
-    if (voiceId.startsWith('xtts:')) return this.xtts!.synth(text, lang, speed)
+    if (this.isF5Voice(voiceId)) return this.f5!.synth(text, lang, speed)
     let v = this.voices.get(voiceId)
     if (!v) {
       v = new PiperVoice(this.paths.piperExe, this.paths.voice(voiceId), this.tmpRoot, voiceId)
@@ -162,8 +156,8 @@ export class Tts extends EventEmitter {
   }
 
   warm(voiceId: string) {
-    if (voiceId.startsWith('xtts:')) {
-      if (this.available(voiceId)) void this.xtts!.ensure().catch(() => {})
+    if (this.isF5Voice(voiceId)) {
+      if (this.available(voiceId)) void this.f5!.ensure().catch(() => {})
       return
     }
     if (this.available(voiceId)) void this.synth('ok', voiceId, 1, voiceId.startsWith('ru_') ? 'ru' : 'en').catch(() => {})

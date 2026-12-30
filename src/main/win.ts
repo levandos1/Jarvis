@@ -1,8 +1,6 @@
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
 import { createInterface } from 'readline'
-import { join } from 'path'
-import { existsSync } from 'fs'
-import { app } from 'electron'
+import { resourcePath } from './paths'
 
 export interface WinWindow {
   hwnd: number
@@ -49,11 +47,8 @@ export interface OcrResult {
   lines: OcrLine[]
 }
 
-const scriptPath = () => (app.isPackaged ? join(process.resourcesPath, 'bridge.ps1') : join(app.getAppPath(), 'resources', 'bridge.ps1'))
-
-/** jarvis-native.exe (C#, .NET Framework 4.8 — part of Windows): the computer-use engine. bridge.ps1 is the fallback. */
-export const nativePath = () => (app.isPackaged ? join(process.resourcesPath, 'native', 'jarvis-native.exe') : join(app.getAppPath(), 'resources', 'native', 'jarvis-native.exe'))
-export const hasNative = () => existsSync(nativePath())
+/** jarvis-native.exe (C#, .NET Framework 4.8 — part of Windows): the computer-use engine. */
+export const nativePath = () => resourcePath('native', 'jarvis-native.exe')
 
 /** Persistent helper process exposing mouse/keyboard/UIA/OCR/screenshot and window-state primitives (JSON lines). */
 export class WinBridge {
@@ -62,15 +57,12 @@ export class WinBridge {
   private seq = 0
   private ready: Promise<void> | null = null
   private idleTimer: NodeJS.Timeout | null = null
-  /** each bridge is a ~100 MB PowerShell: stop it when unused, it restarts on the next call */
   constructor(private idleMs = 90_000) {}
 
   private start() {
     if (this.ready) return this.ready
     this.ready = new Promise<void>((resolve, reject) => {
-      const p = hasNative()
-        ? spawn(nativePath(), [], { windowsHide: true })
-        : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath()], { windowsHide: true })
+      const p = spawn(nativePath(), [], { windowsHide: true })
       this.proc = p
       const startTimer = setTimeout(() => {
         if (settled) return

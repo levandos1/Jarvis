@@ -8,6 +8,7 @@
 import { parentPort } from 'worker_threads'
 import { looseWakeGate } from '../../shared/textmatch'
 import {
+  COMMAND_CAP_MS,
   ECHO_GUARD_MS,
   UtteranceEndpointer,
   VAD_MIN_SILENCE_SEC,
@@ -28,9 +29,6 @@ interface InitMsg {
 
 const SR = 16000
 const PREROLL = Math.floor(SR * 0.5)
-// GigaAM decodes a minute of speech in one pass with no loss (benchmarked: 62 s, 99% identical to per-sentence), so long
-// dictation is only limited by the timeout below
-const MAX_UTTERANCE = SR * 75
 
 let vad: any = null
 let wakeRec: any = null
@@ -116,7 +114,7 @@ function setMode(next: SpeechMode, timeoutMs = 0, silent = false) {
   if (next === 'command' && timeoutMs > 0) {
     lastCommandTimeoutMs = timeoutMs
     // Silence window: give up after `timeoutMs` without speech — but never cut the user off mid-sentence.
-    const hardStop = Date.now() + timeoutMs + 70_000 // an utterance that never ends (noise/music) must not hold us forever
+    const hardStop = Date.now() + timeoutMs + COMMAND_CAP_MS // an utterance that never ends (noise/music) must not hold us forever
     const expire = () => {
       if (inSpeech && Date.now() < hardStop) {
         modeTimer = setTimeout(expire, 400)
@@ -262,7 +260,6 @@ function onAudio(samples: Float32Array) {
       utt.push(copy)
       uttLen += copy.length
       feedWake(copy)
-      if (uttLen > MAX_UTTERANCE) vad.flush()
       // --- energy endpointing: the speaker is done when their level falls well below their own peak ---
       const ep = endpointer.step({
         rms: rms(copy),

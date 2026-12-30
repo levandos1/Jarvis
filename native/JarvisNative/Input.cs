@@ -162,8 +162,6 @@ namespace JarvisNative
             }
         }
 
-        public static void MoveTo(int x, int y) => SetCursorPos(x, y);
-
         public static void Click(int x, int y, string button = "left", int count = 1)
         {
             SetCursorPos(x, y);

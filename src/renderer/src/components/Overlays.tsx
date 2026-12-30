@@ -6,7 +6,7 @@ import { Orb } from './Orb'
 import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
 
-export function PermissionStack({ inline }: { inline?: boolean }) {
+export function PermissionStack({ inline = true }: { inline?: boolean }) {
   const perms = useApp((s) => s.permissions)
   const { t } = useT()
   const [answers, setAnswers] = useState<Record<string, string>>({})

@@ -205,7 +205,6 @@ namespace JarvisNative
                     return Windows.List().Select(w => w.ToJson()).ToList();
                 case "foreground": return Windows.Foreground().ToJson();
                 case "focus":
-                case "activate_window":
                     {
                         IntPtr h = Has(a, "title") && !Has(a, "window") && !Has(a, "hwnd") ? Windows.Find(Str(a, "title")) : Target(a, false);
                         if (h == IntPtr.Zero) throw new Exception("window not found");
@@ -225,7 +224,6 @@ namespace JarvisNative
                         return new Dictionary<string, object> { ["running"] = running, ["installed"] = installed };
                     }
                 case "launch":
-                case "launch_app":
                     return Apps.Launch(Str(a, "name") ?? Str(a, "app"), Int(a, "wait", 7000), () => OnSta(Apps.Installed));
                 case "wait_window":
                     {
@@ -263,16 +261,6 @@ namespace JarvisNative
                         }
                         res["window"] = Windows.Info(h, GetForegroundWindow()).ToJson();
                         return res;
-                    }
-                case "ocr_window":
-                    {
-                        var h = Target(a);
-                        using (var bmp = Windows.Capture(h, out var bounds))
-                        {
-                            var p = Path.Combine(tmpDir, $"ocr-{DateTime.UtcNow.Ticks}.png");
-                            bmp.Save(p, System.Drawing.Imaging.ImageFormat.Png);
-                            try { return Ocr.RunFile(p, bounds.L, bounds.T); } finally { try { File.Delete(p); } catch { } }
-                        }
                     }
 
                 // ------------------------------------------------ window-relative input (window2 style)
@@ -421,11 +409,6 @@ namespace JarvisNative
                         }
                         return Done(h, a, $"pasted {text.Length} characters ({format})");
                     }
-                case "wait_settle":
-                    {
-                        var h = Target(a);
-                        return new Dictionary<string, object> { ["settledMs"] = Settle(h, Int(a, "ms", 5000)) };
-                    }
 
                 // ------------------------------------------------ system: volume, windows, desktop
                 case "volume":
@@ -464,11 +447,6 @@ namespace JarvisNative
                     }
                 case "ocr": return Ocr.RunFile(Str(a, "path"), Int(a, "ox"), Int(a, "oy"));
                 case "ocr_langs": return Ocr.Languages();
-                case "cursor":
-                    {
-                        GetCursorPos(out POINT p);
-                        return new Dictionary<string, object> { ["x"] = p.X, ["y"] = p.Y };
-                    }
                 case "move":
                     lock (inputGate) SetCursorPos(Int(a, "x"), Int(a, "y"));
                     return "ok";
@@ -511,8 +489,6 @@ namespace JarvisNative
                     }
                 case "uia_invoke":
                     lock (inputGate) return Uia.FlatInvoke(Str(a, "id"), Has(a, "text") ? Str(a, "text") : null);
-                case "screen_info":
-                    return Screen.AllScreens.Select(s => new Dictionary<string, object> { ["x"] = s.Bounds.X, ["y"] = s.Bounds.Y, ["w"] = s.Bounds.Width, ["h"] = s.Bounds.Height, ["primary"] = s.Primary }).ToList();
                 case "clipboard_get": return OnSta(() => { try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { return ""; } });
                 case "clipboard_set":
                     OnSta(() => { Clipboard.SetDataObject(Str(a, "text") ?? "", true, 5, 60); return 0; });

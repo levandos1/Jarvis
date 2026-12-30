@@ -384,7 +384,6 @@ def main() -> None:
     ap.add_argument('--refs', required=True)
     ap.add_argument('--port', type=int, default=47900)
     ap.add_argument('--parent', type=int, default=0, help='exit when this process id disappears')
-    ap.add_argument('--eq', type=float, default=0.0, help='unused; kept for CLI compatibility with xtts_server.py')
     ap.add_argument('--nfe', type=int, default=10, help='denoising steps (8 = fastest ~665ms, 10 = balanced ~688ms, 16 = high)')
     ap.add_argument('--token', default='', help='optional Bearer token required for /tts')
     args = ap.parse_args()

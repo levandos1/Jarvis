@@ -221,7 +221,7 @@ function runJob(m: Job) {
       if (!m.gateHit) emit({ type: 'wake', text: raw })
     }
     produced = true
-    emit({ type: 'transcript', text: command.trim(), raw, woke: true, ms: Date.now() - t0, viaWake: !m.commandMode, lang })
+    emit({ type: 'transcript', text: command.trim(), raw, ms: Date.now() - t0, viaWake: !m.commandMode, lang })
   } catch (e: any) {
     emit({ type: 'error', error: String(e?.stack || e), soft: true })
   } finally {
@@ -243,15 +243,6 @@ process.on('message', (m: any) => {
     process.send!({ type: 'ready' })
   } else if (m.type === 'job') {
     runJob(m)
-  } else if (m.type === 'file') {
-    // test hook: transcribe a wav path
-    try {
-      const wave = sherpa.readWave(m.path)
-      const tr = transcribe(normalizeGain(wave.samples), cfg.language)
-      process.send!({ type: 'fileResult', id: m.id, text: tr.text, lang: tr.lang })
-    } catch (e: any) {
-      process.send!({ type: 'fileResult', id: m.id, error: String(e) })
-    }
   }
 })
 

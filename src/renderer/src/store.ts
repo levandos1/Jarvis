@@ -38,7 +38,6 @@ interface AppState {
   fetchModels: (all: boolean) => Promise<void>
   downloadAssets: (ids: string[], opts?: { allowPythonInstall?: boolean }) => Promise<void>
   closeSetup: () => void
-  resetChat: () => Promise<void>
 }
 
 const baseStatus: AppStatus = { state: 'idle', opencode: 'starting', speech: 'loading', tts: 'ready', listeningForWake: false }
@@ -87,9 +86,6 @@ export const useApp = create<AppState>((set, get) => ({
   closeSetup: () => {
     set({ setupOpen: false })
     void get().patchSettings({ setupDone: true })
-  },
-  resetChat: async () => {
-    await api.invoke(IPC.threadNew)
   }
 }))
 

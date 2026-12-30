@@ -55,9 +55,12 @@ export class SettingsStore extends JsonStore<Settings> {
     const legacyEnVoices = new Set(['jarvis-medium', 'ru_RU-jarvis-medium'])
     const patch: Partial<Settings> = {}
     if (legacyRuVoices.has(this.data.voiceRu)) patch.voiceRu = 'ru_RU-jarvis-medium'
+    if (this.data.voiceRu === 'xtts:jarvis') patch.voiceRu = 'f5:jarvis'
     if (legacyEnVoices.has(this.data.voiceEn)) patch.voiceEn = 'jarvis-high'
+    if (this.data.voiceEn === 'xtts:jarvis') patch.voiceEn = 'f5:jarvis'
     if (Object.keys(patch).length) {
       this.data = { ...this.data, ...patch }
+      this.save()
     }
   }
   get(): Settings {
