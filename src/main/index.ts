@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron'
-import { dirname, join } from 'path'
+import { dirname, join, resolve } from 'path'
 import { existsSync } from 'fs'
 import { IPC, type PythonStatus, type Settings, type SetupProgress, type StorageInfo, type StoragePickResult } from '../shared/types'
 import { Assistant } from './assistant'
@@ -312,7 +312,10 @@ function applySettings(patch: Partial<Settings>) {
   const next = assistant.settingsStore.set(patch)
   broadcastSettings(next)
   const reloadAsr = (patch.sttModel !== undefined && patch.sttModel !== before.sttModel) || (patch.sttLanguage !== undefined && patch.sttLanguage !== before.sttLanguage)
-  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch) assistant.speech.updateConfig({ reloadAsr })
+  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch) {
+    assistant.speech.updateConfig({ reloadAsr })
+    if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
+  }
   if (patch.apiKey !== undefined && patch.apiKey !== before.apiKey) void assistant.opencode.applyAuth().then(() => assistant.opencode.listModels(true))
   if ((patch.permissionMode && patch.permissionMode !== before.permissionMode) || (patch.cwd !== undefined && patch.cwd !== before.cwd) || (patch.customProvider && JSON.stringify(patch.customProvider) !== JSON.stringify(before.customProvider)) || (patch.connectors && JSON.stringify(patch.connectors) !== JSON.stringify(before.connectors)))
     void assistant.opencode.restart()
@@ -329,12 +332,27 @@ function applySettings(patch: Partial<Settings>) {
   return next
 }
 
+function assertMainSender(e: Electron.IpcMainInvokeEvent) {
+  if (!mainWin || mainWin.isDestroyed() || e.sender !== mainWin.webContents) {
+    throw new Error('Unauthorized IPC sender')
+  }
+}
+
+function isAllowedOpenPath(raw: string): boolean {
+  const target = resolve(String(raw)).toLowerCase()
+  const roots = [exeDir, dataDir(), configDir(), logDir()].map((r) => resolve(r).toLowerCase())
+  return roots.some((root) => target === root || target.startsWith(root.endsWith('\\') ? root : root + '\\'))
+}
+
 function wireIpc() {
   ipcMain.handle(IPC.settingsGet, (e) => {
     const s = assistant.settings()
     return mainWin && !mainWin.isDestroyed() && e.sender === mainWin.webContents ? s : sanitizeSettingsForHelper(s)
   })
-  ipcMain.handle(IPC.settingsSet, (_e, patch: Partial<Settings>) => applySettings(patch))
+  ipcMain.handle(IPC.settingsSet, (e, patch: Partial<Settings>) => {
+    assertMainSender(e)
+    return applySettings(patch)
+  })
   ipcMain.handle(IPC.statusGet, () => assistant.status())
   ipcMain.handle(IPC.chatHistory, () => assistant.opencode.history())
   ipcMain.handle(IPC.sendText, (_e, text: string) => assistant.handleCommand(text, 'text'))
@@ -406,7 +424,8 @@ function wireIpc() {
     }
   })
   let movingStorage = false
-  ipcMain.handle(IPC.storageMove, async (_e, rawTargetDir: string) => {
+  ipcMain.handle(IPC.storageMove, async (e, rawTargetDir: string) => {
+    assertMainSender(e)
     if (!app.isPackaged) throw new Error('PACKAGED_ONLY')
     if (movingStorage) throw new Error('MOVE_IN_PROGRESS')
     movingStorage = true
@@ -454,7 +473,11 @@ function wireIpc() {
   ipcMain.handle(IPC.memoryDelete, (_e, id: string) => assistant.memory.delete(id))
   ipcMain.handle(IPC.memoryPin, (_e, id: string, pinned: boolean) => assistant.memory.pin(id, pinned))
 
-  ipcMain.handle(IPC.openPath, (_e, p: string) => shell.openPath(p))
+  ipcMain.handle(IPC.openPath, (e, p: string) => {
+    assertMainSender(e)
+    if (!isAllowedOpenPath(p)) throw new Error('Path not allowed')
+    return shell.openPath(resolve(String(p)))
+  })
   ipcMain.handle(IPC.appOpenLogs, () => shell.openPath(logDir()))
   // only ever opens plain https links (key pages) in the user's browser
   ipcMain.handle(IPC.appOpenUrl, (_e, url: string) => (/^https:\/\//.test(String(url)) ? shell.openExternal(url) : undefined))
@@ -474,11 +497,13 @@ function wireIpc() {
     await assistant.opencode.wake()
     return assistant.opencode.providers()
   })
-  ipcMain.handle(IPC.providersConnect, async (_e, id: string, key: string) => {
+  ipcMain.handle(IPC.providersConnect, async (e, id: string, key: string) => {
+    assertMainSender(e)
     await assistant.opencode.connectProvider(id, key)
     return true
   })
-  ipcMain.handle(IPC.providersDisconnect, async (_e, id: string) => {
+  ipcMain.handle(IPC.providersDisconnect, async (e, id: string) => {
+    assertMainSender(e)
     await assistant.opencode.disconnectProvider(id)
     return true
   })

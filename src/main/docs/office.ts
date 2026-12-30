@@ -2,7 +2,7 @@
 // conversions — PDF export, old formats (.doc/.ppt/.xls/.rtf/.odt) to OOXML, PDF → DOCX through Word — and to refresh
 // the table of contents of generated documents so it gets real page numbers.
 import { spawn } from 'child_process'
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'fs'
 import { tmpdir } from 'os'
 import { pathToFileURL } from 'url'
 import { extname, dirname, basename, join } from 'path'
@@ -169,10 +169,10 @@ export async function convertWithOffice(input: string, to: Target, out: string):
         p.on('error', (e) => done(() => reject(e)))
         p.on('close', (c) => done(() => (c === 0 ? resolve() : reject(new Error(`LibreOffice failed (exit ${c})${errOut ? ': ' + errOut.trim() : ''}`)))))
       })
-      const produced = join(outDir, basename(input, ext) + '.' + to)
+      const produced = join(outDir, basename(input, extname(input)) + '.' + to)
       if (existsSync(produced) && statSync(produced).size > 0) {
         mkdirSync(dirname(out), { recursive: true })
-        renameSync(produced, out)
+        copyFileSync(produced, out)
         return 'LibreOffice'
       }
       throw new Error('LibreOffice produced no output file')

@@ -67,7 +67,10 @@ export class WinBridge {
       const startTimer = setTimeout(() => {
         if (settled) return
         settled = true
-        this.ready = null
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+        }
         try { p.kill() } catch {}
         reject(new Error('bridge start timeout'))
       }, 20000)
@@ -104,16 +107,17 @@ export class WinBridge {
         if (this.proc === p) {
           this.proc = null
           this.ready = null
+          for (const j of this.pending.values()) {
+            clearTimeout(j.timer)
+            j.reject(new Error('bridge error: ' + String(err)))
+          }
+          this.pending.clear()
         }
-        for (const j of this.pending.values()) {
-          clearTimeout(j.timer)
-          j.reject(new Error('bridge error: ' + String(err)))
-        }
-        this.pending.clear()
       })
       p.stderr.on('data', (d) => console.warn('[bridge]', d.toString().trim()))
       p.on('exit', () => {
         clearTimeout(startTimer)
+        rl.close()
         if (!settled) {
           settled = true
           reject(new Error('bridge exited during startup'))
@@ -121,12 +125,12 @@ export class WinBridge {
         if (this.proc === p) {
           this.proc = null
           this.ready = null
+          for (const j of this.pending.values()) {
+            clearTimeout(j.timer)
+            j.reject(new Error('bridge exited'))
+          }
+          this.pending.clear()
         }
-        for (const j of this.pending.values()) {
-          clearTimeout(j.timer)
-          j.reject(new Error('bridge exited'))
-        }
-        this.pending.clear()
       })
     })
     return this.ready
@@ -144,6 +148,8 @@ export class WinBridge {
   async call<T = any>(cmd: string, args: Record<string, unknown> = {}, timeoutMs = 20000): Promise<T> {
     this.armIdle()
     await this.start()
+    const proc = this.proc
+    if (!proc) throw new Error('bridge not running')
     return new Promise<T>((resolve, reject) => {
       const id = ++this.seq
       const timer = setTimeout(() => {
@@ -151,7 +157,13 @@ export class WinBridge {
         reject(new Error(`bridge ${cmd} timed out`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
-      this.proc!.stdin.write(JSON.stringify({ id, cmd, ...args }) + '\n')
+      try {
+        proc.stdin.write(JSON.stringify({ id, cmd, ...args }) + '\n')
+      } catch (e) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(e instanceof Error ? e : new Error(String(e)))
+      }
     })
   }
 

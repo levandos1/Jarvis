@@ -87,7 +87,7 @@ export function allParagraphs(xml: string, tag = 'w:p'): { start: number; end: n
 /** Visible text of a Word paragraph (w:t, tabs, breaks, carriage returns). */
 export function wText(p: string): string {
   let out = ''
-  const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:t\s*\/>/g
+  const re = /<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br(?:\s[^>]*)?\/>|<w:cr\s*\/>|<w:t(?:\s[^>]*)?\/>/g
   let m: RegExpExecArray | null
   while ((m = re.exec(p))) out += m[0].startsWith('<w:tab') ? '\t' : m[0].startsWith('<w:br') || m[0].startsWith('<w:cr') ? '\n' : decode(m[1] ?? '')
   return out
@@ -96,9 +96,9 @@ export function wText(p: string): string {
 /** Visible text of a DrawingML paragraph (a:t, with or without attributes). */
 export function aText(p: string): string {
   let out = ''
-  const re = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>|<a:br(?:\s[^>]*)?\/>/g
+  const re = /<a:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/a:t>|<a:br(?:\s[^>]*)?\/>|<a:t(?:\s[^>]*)?\/>/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(p))) out += m[0].startsWith('<a:br') ? '\n' : decode(m[1])
+  while ((m = re.exec(p))) out += m[0].startsWith('<a:br') ? '\n' : decode(m[1] ?? '')
   return out
 }
 

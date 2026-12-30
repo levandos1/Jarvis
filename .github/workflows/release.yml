@@ -20,11 +20,30 @@ jobs:
       - name: Local build tools
         shell: powershell
         run: |
-          $wsDotnet = Join-Path $env:GITHUB_WORKSPACE '.dotnet'
-          if (Test-Path (Join-Path $wsDotnet 'dotnet.exe')) {
-            $wsDotnet | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          } elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-            throw 'dotnet SDK is required on PATH or in $GITHUB_WORKSPACE\.dotnet'
+          $hasSdk = {
+            param([string]$exe)
+            if (-not (Test-Path -LiteralPath $exe)) { return $false }
+            $sdks = & $exe --list-sdks 2>$null
+            return ($LASTEXITCODE -eq 0 -and [bool]($sdks | Where-Object { $_.Trim() }))
+          }
+          $onPath = Get-Command dotnet -ErrorAction SilentlyContinue
+          if (-not ($onPath -and (& $hasSdk $onPath.Source))) {
+            $candidates = @(
+              (Join-Path $env:GITHUB_WORKSPACE '.dotnet'),
+              $env:DOTNET_ROOT,
+              'E:\Jarvis-dev\.dotnet',
+              'E:\Jarvis\.dotnet'
+            ) | Where-Object { $_ }
+            $found = $null
+            foreach ($dir in $candidates) {
+              if (& $hasSdk (Join-Path $dir 'dotnet.exe')) {
+                $found = $dir
+                break
+              }
+            }
+            if (-not $found) { throw 'dotnet SDK is required' }
+            $found | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "DOTNET_ROOT=$found" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
           node --version
           if ($LASTEXITCODE -ne 0) { throw 'Node.js is required on the runner' }

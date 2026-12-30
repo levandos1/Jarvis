@@ -38,7 +38,7 @@ function replaceIn(p: string, find: string, rep: string, all: boolean): { xml: s
   // 1) the match sits inside one text node → swap it there and every run keeps its own formatting
   let n = 0
   const ef = encode(find)
-  const local = p.replace(/(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g, (m, a, t, b) => {
+  const local = p.replace(/(<w:t(?:\s[^>]*)?(?<!\/)>)([\s\S]*?)(<\/w:t>)/g, (m, a, t, b) => {
     if (!all && n) return m
     if (!t.includes(ef)) return m
     const parts = t.split(ef)
@@ -155,28 +155,42 @@ export async function editPptx(path: string, ops: EditOp[], outPath: string, bac
     for (const f of files) {
       let xml = await zip.file(f)!.async('string')
       const before = xml
-      xml = xml.replace(/<a:p(?:\s[^>]*)?>[\s\S]*?<\/a:p>/g, (p) => {
-        if (!o.all && n) return p
+      const paras = allParagraphs(xml, 'a:p')
+      let rebuilt = ''
+      let last = 0
+      for (const para of paras) {
+        rebuilt += xml.slice(last, para.start)
+        last = para.end
+        const p = para.xml
+        if (!o.all && n) {
+          rebuilt += p
+          continue
+        }
         const full = aText(p)
-        if (!full.includes(o.find!)) return p
+        if (!full.includes(o.find!)) {
+          rebuilt += p
+          continue
+        }
         const ef = encode(o.find!)
         const rep = o.replace ?? ''
         let local = 0
-        const swapped = p.replace(/(<a:t(?:\s[^>]*)?>)([\s\S]*?)(<\/a:t>)/g, (m, a, t, b) => {
+        const swapped = p.replace(/(<a:t(?:\s[^>]*)?(?<!\/)>)([\s\S]*?)(<\/a:t>)/g, (m, a, t, b) => {
           if ((!o.all && local) || !t.includes(ef)) return m
           local += o.all ? t.split(ef).length - 1 : 1
           return a + (o.all ? t.split(ef).join(encode(rep)) : t.replace(ef, () => encode(rep))) + b
         })
         if (local) {
           n += local
-          return swapped
+          rebuilt += swapped
+          continue
         }
         // spans runs: keep the first run's properties
         const rPr = /<a:rPr[^>]*\/>|<a:rPr[^>]*>[\s\S]*?<\/a:rPr>/.exec(p)?.[0] ?? ''
         const pPr = /<a:pPr[^>]*\/>|<a:pPr[^>]*>[\s\S]*?<\/a:pPr>/.exec(p)?.[0] ?? ''
         n += 1
-        return `<a:p>${pPr}<a:r>${rPr}<a:t>${encode(o.all ? full.split(o.find!).join(rep) : full.replace(o.find!, () => rep))}</a:t></a:r></a:p>`
-      })
+        rebuilt += `<a:p>${pPr}<a:r>${rPr}<a:t>${encode(o.all ? full.split(o.find!).join(rep) : full.replace(o.find!, () => rep))}</a:t></a:r></a:p>`
+      }
+      xml = rebuilt + xml.slice(last)
       if (xml !== before) zip.file(f, xml)
     }
     done.push(`replaced "${o.find.slice(0, 40)}" ×${n}`)

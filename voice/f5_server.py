@@ -477,7 +477,7 @@ def main() -> None:
     ap.add_argument('--port', type=int, default=47900)
     ap.add_argument('--parent', type=int, default=0, help='exit when this process id disappears')
     ap.add_argument('--nfe', type=int, default=10, help='denoising steps (8 = fastest ~665ms, 10 = balanced ~688ms, 16 = high)')
-    ap.add_argument('--token', default='', help='optional Bearer token required for /tts')
+    ap.add_argument('--token', default=os.environ.get('F5_AUTH_TOKEN', ''), help='optional Bearer token required for /tts')
     args = ap.parse_args()
 
     import soundfile as sf

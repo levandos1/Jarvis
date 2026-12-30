@@ -101,6 +101,7 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
   const ref = useRef<HTMLCanvasElement>(null)
   const stateRef = useRef(state)
   const accentRef = useRef(accent)
+  const redrawRef = useRef<(() => void) | null>(null)
   stateRef.current = state
   accentRef.current = accent
 
@@ -197,6 +198,7 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
     const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
     const frame = (now: number) => {
+      raf = 0
       if (!reducedMotion && !document.hidden) raf = requestAnimationFrame(frame)
       const dt = reducedMotion ? 0.016 : Math.min(0.05, (now - last) / 1000)
       last = now
@@ -208,11 +210,18 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
       }
       const st = stateRef.current
       const target = moodFor(st, accentRgb)
-      const k = 1 - Math.pow(0.002, dt)
-      S.color = mix(S.color, target.color, k)
-      S.spin += (target.spin - S.spin) * k
-      S.energy += (target.energy - S.energy) * k
-      S.core += (target.core - S.core) * k
+      if (reducedMotion) {
+        S.color = target.color
+        S.spin = target.spin
+        S.energy = target.energy
+        S.core = target.core
+      } else {
+        const k = 1 - Math.pow(0.002, dt)
+        S.color = mix(S.color, target.color, k)
+        S.spin += (target.spin - S.spin) * k
+        S.energy += (target.energy - S.energy) * k
+        S.core += (target.core - S.core) * k
+      }
       if (st !== S.lastState) {
         S.pulse = 1
         S.lastState = st
@@ -765,13 +774,19 @@ export function Orb({ state, size = 340, accent, variant = 'holo', compact }: Pr
       }
     }
     document.addEventListener('visibilitychange', onVis)
+    redrawRef.current = reducedMotion ? () => frame(performance.now()) : null
     if (reducedMotion) frame(performance.now())
     else if (!document.hidden) raf = requestAnimationFrame(frame)
     return () => {
+      redrawRef.current = null
       document.removeEventListener('visibilitychange', onVis)
       if (raf) cancelAnimationFrame(raf)
     }
   }, [size, compact, variant])
+
+  useEffect(() => {
+    redrawRef.current?.()
+  }, [state, accent])
 
   return (
     <canvas

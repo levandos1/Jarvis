@@ -87,7 +87,7 @@ export function outPath(name: string | undefined, fallbackTitle: string, ext: st
     } else {
       const candidate = resolve(root, name)
       const rel = relative(root, candidate)
-      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('output path escapes Documents/Jarvis')
+      if (!rel || rel === '.' || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) throw new Error('output path escapes Documents/Jarvis')
       p = candidate
     }
   } else {

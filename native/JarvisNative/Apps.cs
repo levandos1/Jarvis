@@ -71,8 +71,8 @@ namespace JarvisNative
             var before = new HashSet<long>(Windows.List().Select(w => w.hwnd));
             string how;
             var q = name.Trim().ToLowerInvariant();
-            bool isAumid = Regex.IsMatch(name, @"^[^\\/:]+![^\\/:]+$");
-            bool isTarget = Regex.IsMatch(name, @"^(https?://|[a-zA-Z]:\\|\\\\|shell:|ms-[a-z\-]+:)") || Regex.IsMatch(name, @"\.(exe|lnk|txt|pdf|docx?|xlsx?|png|jpe?g|mp3|mp4|zip)$", RegexOptions.IgnoreCase) || isAumid;
+            bool isAumid = Regex.IsMatch(name, @"^[^\\/:\s]+![^\\/:\s]+$");
+            bool isTarget = Regex.IsMatch(name, @"^(https?://|[a-zA-Z]:\\|\\\\|shell:|ms-[a-z\-]+:)", RegexOptions.IgnoreCase) || Regex.IsMatch(name, @"\.(exe|lnk|txt|pdf|docx?|xlsx?|png|jpe?g|mp3|mp4|zip)$", RegexOptions.IgnoreCase) || isAumid;
             if (isTarget)
             {
                 var target = isAumid ? "shell:AppsFolder\\" + name : name;
@@ -101,7 +101,7 @@ namespace JarvisNative
                     else throw new Exception($"could not find an app named '{name}' (not in the Start menu, PATH or known aliases)");
                 }
             }
-            if (how == "direct" && Regex.IsMatch(name, "^https?://"))
+            if (how == "direct" && Regex.IsMatch(name, "^https?://", RegexOptions.IgnoreCase))
             {
                 Thread.Sleep(Math.Min(waitMs, 4000));
                 return new Dictionary<string, object> { ["how"] = how, ["window"] = Windows.Foreground().ToJson() };

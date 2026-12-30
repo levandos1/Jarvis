@@ -55,8 +55,13 @@ function maybeRotate(extraBytes: number) {
       openStream()
       rotating = false
     }
-    if (prev) prev.end(finish)
-    else finish()
+    if (prev) {
+      if (prev.closed) finish()
+      else {
+        prev.once('close', finish)
+        prev.end()
+      }
+    } else finish()
   } catch {
     rotating = false
     if (!stream) openStream()

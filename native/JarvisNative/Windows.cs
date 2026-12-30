@@ -65,8 +65,11 @@ namespace JarvisNative
                 try
                 {
                     started = ProcessStartTicks(h);
-                    lock (procCache)
-                        if (procCache.TryGetValue(pid, out var v) && v.started == started) return (v.name, v.exe);
+                    if (started != 0)
+                    {
+                        lock (procCache)
+                            if (procCache.TryGetValue(pid, out var v) && v.started == started) return (v.name, v.exe);
+                    }
                     var sb = new StringBuilder(1024);
                     int n = sb.Capacity;
                     if (QueryFullProcessImageName(h, 0, sb, ref n)) exe = sb.ToString();
@@ -78,10 +81,13 @@ namespace JarvisNative
             }
             name = exe.Length > 0 ? Path.GetFileNameWithoutExtension(exe) : "";
             if (name.Length == 0) try { using (var p = Process.GetProcessById(pid)) name = p.ProcessName; } catch { }
-            lock (procCache)
+            if (started != 0)
             {
-                if (procCache.Count > 500) procCache.Clear();
-                procCache[pid] = (name, exe, started);
+                lock (procCache)
+                {
+                    if (procCache.Count > 500) procCache.Clear();
+                    procCache[pid] = (name, exe, started);
+                }
             }
             return (name, exe);
         }

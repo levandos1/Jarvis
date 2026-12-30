@@ -302,7 +302,7 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
         total = Number(m[1])
         supportsRange = total > 0
       }
-    } else if (probe.ok) {
+    } else if (probe.ok && !probe.headers.get('content-encoding')) {
       const cl = Number(probe.headers.get('content-length') || 0)
       if (cl > 0) total = cl
     }
@@ -354,16 +354,6 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
 
   emitProgress(true)
 
-  const persistMeta = () => {
-    saveMetaAtomic(metaPath, {
-      url,
-      total,
-      chunkSize,
-      sha256: expectedSha256,
-      completed: [...completedSet].sort((a, b) => a - b)
-    })
-  }
-
   const fh = await open(partPath, canResume ? 'r+' : 'w+')
   let abortedErr: Error | null = null
   try {
@@ -382,12 +372,14 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
           if (abortedErr) return
           const ac = new AbortController()
           let written = 0
+          const connectTimer = setTimeout(() => ac.abort(new Error(`chunk ${idx} connect timeout`)), stallTimeoutMs)
           try {
             const res = await fetchFn(url, {
               headers: { Range: `bytes=${start}-${end}` },
               redirect: 'follow',
               signal: ac.signal
             })
+            clearTimeout(connectTimer)
             if (res.status !== 206 || !res.body) {
               await res.body?.cancel?.().catch(() => {})
               throw new Error(`Chunk ${idx}: expected HTTP 206, got ${res.status}`)
@@ -431,6 +423,7 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
             chunkOk = true
             break
           } catch (e) {
+            clearTimeout(connectTimer)
             inFlightBytes = Math.max(0, inFlightBytes - written)
             lastChunkErr = e
             if (attempt < maxChunkRetries && !abortedErr) {

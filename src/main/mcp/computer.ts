@@ -595,6 +595,11 @@ export function registerComputerTools(s: McpServer, ctx: ToolContext) {
     window: z.number().optional().describe('window id from jarvis_list_apps / get_app_state (more precise than app)')
   }
   const idx = z.union([z.number(), z.string()]).describe('element index from the latest get_app_state of this window')
+  const parseElementIndex = (v: number | string | undefined): number | null => {
+    if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? v : null
+    if (typeof v === 'string' && /^\d+$/.test(v.trim())) return Number(v.trim())
+    return null
+  }
 
   s.registerTool(
     'list_apps',
@@ -643,22 +648,35 @@ export function registerComputerTools(s: McpServer, ctx: ToolContext) {
       description: 'Click an element by element_index (preferred) or at x,y in the window screenshot. Activates the window first, waits for the UI to settle and returns the refreshed tree. click_count 2 = double-click; mouse_button right for context menus.',
       inputSchema: { ...target, element_index: idx.optional(), x: z.number().optional(), y: z.number().optional(), click_count: z.number().optional(), mouse_button: z.enum(['left', 'right', 'middle']).optional() }
     },
-    async (a) =>
-      winAction('click', a, 'click', {
-        ...(a.element_index !== undefined ? { element_index: Number(a.element_index) } : { x: a.x, y: a.y }),
-        click_count: a.click_count ?? 1,
-        mouse_button: a.mouse_button ?? 'left'
-      })
+    async (a) => {
+      if (a.element_index !== undefined) {
+        const ei = parseElementIndex(a.element_index)
+        if (ei === null) return err('Invalid element_index: expected a non-negative integer.')
+        return winAction('click', a, 'click', { element_index: ei, click_count: a.click_count ?? 1, mouse_button: a.mouse_button ?? 'left' })
+      }
+      if (typeof a.x !== 'number' || !Number.isFinite(a.x) || typeof a.y !== 'number' || !Number.isFinite(a.y)) {
+        return err('Provide either element_index or both finite x and y coordinates.')
+      }
+      return winAction('click', a, 'click', { x: a.x, y: a.y, click_count: a.click_count ?? 1, mouse_button: a.mouse_button ?? 'left' })
+    }
   )
   s.registerTool(
     'perform_secondary_action',
     { description: 'Run a secondary action an element lists in get_app_state: Invoke, Toggle, Expand, Collapse, Select, ScrollIntoView, Scroll Up/Down, Raise.', inputSchema: { ...target, element_index: idx, action: z.string() } },
-    async (a) => winAction('secondary', a, 'perform_secondary_action', { element_index: Number(a.element_index), action: a.action })
+    async (a) => {
+      const ei = parseElementIndex(a.element_index)
+      if (ei === null) return err('Invalid element_index: expected a non-negative integer.')
+      return winAction('secondary', a, 'perform_secondary_action', { element_index: ei, action: a.action })
+    }
   )
   s.registerTool(
     'set_value',
     { description: 'Replace the value of an editable element (text field, combo box, slider) by element_index. Falls back to click + select-all + typing for custom fields.', inputSchema: { ...target, element_index: idx, value: z.string() } },
-    async (a) => winAction('set_value', a, 'set_value', { element_index: Number(a.element_index), value: a.value })
+    async (a) => {
+      const ei = parseElementIndex(a.element_index)
+      if (ei === null) return err('Invalid element_index: expected a non-negative integer.')
+      return winAction('set_value', a, 'set_value', { element_index: ei, value: a.value })
+    }
   )
   s.registerTool(
     'type_text',
@@ -841,7 +859,8 @@ export function registerComputerTools(s: McpServer, ctx: ToolContext) {
       if (g) return g
       const lp = ctx.loop('open_url', { url }, true)
       if (lp) return lp
-      const targetUrl = /^[a-z]+:/i.test(url) ? url : 'https://' + url
+      const targetUrl = /^[a-z][a-z0-9+.-]*:/i.test(url.trim()) ? url.trim() : 'https://' + url.trim()
+      if (!/^https?:\/\//i.test(targetUrl)) return err('Only http:// and https:// URLs are allowed.')
       await h.win.call('launch', { name: targetUrl, wait: 1200 }, 15000)
       return ctx.result(`opened ${targetUrl}`, true, 1600)
     }

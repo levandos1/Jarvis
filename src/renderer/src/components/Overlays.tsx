@@ -190,7 +190,7 @@ export function SetupModal() {
                     {done ? (
                       <span className="asset-status ok">
                         <CheckCircle2 size={14} className="check-pop" />
-                        {p?.phase === 'done' ? t('setup.done') : t('setup.alreadyInstalled')}
+                        {p?.phase === 'done' ? t('settings.installed') : t('setup.alreadyInstalled')}
                       </span>
                     ) : active ? (
                       <span className="asset-status active">

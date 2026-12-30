@@ -188,8 +188,11 @@ export class F5Sidecar extends EventEmitter {
     if (this.state === 'error' && Date.now() < this.failCooldownUntil) {
       return Promise.reject(new Error(this.lastError || 'voice clone failed recently'))
     }
-    this.starting = this.start().finally(() => (this.starting = null))
-    return this.starting
+    const p = this.start().finally(() => {
+      if (this.starting === p) this.starting = null
+    })
+    this.starting = p
+    return p
   }
 
   private async start() {
@@ -213,9 +216,10 @@ export class F5Sidecar extends EventEmitter {
       env.TORCH_HOME = join(cacheRoot, 'torch')
       env.XDG_CACHE_HOME = cacheRoot
     }
+    env.F5_AUTH_TOKEN = this.authToken
     const proc = spawn(
       p.python,
-      [p.script, '--refs', p.refs, '--port', String(this.port), '--parent', String(process.pid), '--token', this.authToken],
+      [p.script, '--refs', p.refs, '--port', String(this.port), '--parent', String(process.pid)],
       {
         windowsHide: true,
         env
@@ -236,11 +240,15 @@ export class F5Sidecar extends EventEmitter {
     proc.stderr?.on('data', onData)
     proc.on('error', (e) => {
       log += String(e)
+      logStream.end()
+      if (this.proc === proc) this.proc = null
+      if (gen === this.stopGen && !this.lastError) this.lastError = String(e)
     })
     // 'close' fires after the stdio streams are drained, so the log really contains the failure reason
     proc.on('close', (code) => {
       logStream.end()
-      if (this.proc === proc) this.proc = null
+      if (this.proc !== proc || gen !== this.stopGen) return
+      this.proc = null
       if (this.state !== 'off' && this.state !== 'ready') {
         const tail = log.split('\n').map((l) => l.trim()).filter((l) => l && !/FutureWarning|weights_only|torch\.load/.test(l)).slice(-4).join(' | ')
         this.lastError = `exit code ${code}: ${tail || 'no output'} (see ${logFile})`
@@ -261,6 +269,7 @@ export class F5Sidecar extends EventEmitter {
       }
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1500) })
+        if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
         if (r.ok) {
           this.failCooldownUntil = 0
           this.set('ready')
@@ -307,6 +316,7 @@ export class F5Sidecar extends EventEmitter {
 
   stop() {
     this.stopGen++
+    this.starting = null
     if (this.idleTimer) clearInterval(this.idleTimer)
     this.idleTimer = null
     this.failCooldownUntil = 0

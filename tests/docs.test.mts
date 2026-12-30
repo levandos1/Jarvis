@@ -202,3 +202,63 @@ test('spec type import check', () => {
   const s: DocSpec = { title: 'T', blocks: [] }
   assert.equal(s.title, 'T')
 })
+
+test('docs audit regressions: self-closing OOXML tags, nested w:sdt, outPath bounds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jarvis-docs-audit-'))
+  const { wText, aText } = await import('../src/main/docs/xml.ts')
+
+  assert.equal(wText('<w:p><w:r><w:t xml:space="preserve"/></w:r><w:r><w:t>Hello</w:t></w:r></w:p>'), 'Hello')
+  assert.equal(aText('<a:p><a:r><a:t lang="ru"/></a:r><a:r><a:t>World</a:t></a:r></a:p>'), 'World')
+
+  // Nested w:sdt should not truncate outer content
+  const docx = new JSZip()
+  docx.file(
+    'word/document.xml',
+    '<w:document><w:body><w:sdt><w:sdtContent><w:p><w:r><w:t>OUTER_A</w:t></w:r></w:p><w:sdt><w:sdtContent><w:p><w:r><w:t>INNER</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>OUTER_B</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>'
+  )
+  const docxPath = join(dir, 'nested-sdt.docx')
+  writeFileSync(docxPath, await docx.generateAsync({ type: 'nodebuffer' }))
+  const out = await readDocument(docxPath)
+  assert.match(out, /OUTER_A/)
+  assert.match(out, /INNER/)
+  assert.match(out, /OUTER_B/)
+
+  // Self-closing <a:p/> with attribute in PPTX must not corrupt sibling shapes on replace_text
+  const pptx = new JSZip()
+  pptx.file('ppt/_rels/presentation.xml.rels', '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>')
+  pptx.file(
+    'ppt/slides/slide1.xml',
+    '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p lang="en"/></p:txBody></p:sp><p:sp><p:txBody><a:p><a:r><a:t>KEEP </a:t></a:r><a:r><a:t>OLD</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+  )
+  const pptxPath = join(dir, 'selfclose.pptx')
+  const pptxOut = join(dir, 'selfclose-out.pptx')
+  writeFileSync(pptxPath, await pptx.generateAsync({ type: 'nodebuffer' }))
+  await editPptx(pptxPath, [{ op: 'replace_text', find: 'KEEP OLD', replace: 'NEW VALUE' }], pptxOut, join(dir, 'bak'))
+  const { readFileSync: readBuf } = await import('fs')
+  const editedSlide = await (await JSZip.loadAsync(readBuf(pptxOut))).file('ppt/slides/slide1.xml')!.async('string')
+  assert.match(editedSlide, /<p:sp><p:txBody><a:p lang="en"\/><\/p:txBody><\/p:sp>/)
+  assert.match(editedSlide, /NEW VALUE/)
+
+  // outPath rejects "." and allows valid "..notes.docx"
+  const { registerHooks } = await import('node:module')
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'electron') return { url: new URL('./fixtures/electron-stub.mjs', import.meta.url).href, shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url.endsWith('electron-stub.mjs')) {
+        return {
+          format: 'commonjs',
+          source: `module.exports = { app: { getPath: () => ${JSON.stringify(dir)} }, shell: { openPath: async () => '' } };`,
+          shortCircuit: true
+        }
+      }
+      return nextLoad(url, context)
+    }
+  })
+  const { outPath: outPathStubbed } = await import('../src/main/docs/index.ts?stub=1')
+  assert.throws(() => outPathStubbed('.', 'T', '.docx'), /escapes/)
+  const valid = outPathStubbed('..notes.docx', 'T', '.docx', true)
+  assert.ok(valid.endsWith('..notes.docx'))
+})

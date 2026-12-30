@@ -337,7 +337,7 @@ if (-not $venvReady) {
 $hasTorch = $false
 $installedTorchSpec = @()
 try {
-  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null 2>$null
+  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null
   if ($LASTEXITCODE -eq 0 -and $out.Count -ge 2) {
     $hasTorch = $true
     $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")

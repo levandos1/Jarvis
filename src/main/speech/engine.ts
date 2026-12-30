@@ -130,41 +130,44 @@ export class SpeechEngine extends EventEmitter {
     })
     this.child = c
     this.childReady = false
+    const handleChildDown = () => {
+      if (this.child !== c) return
+      const wasReady = this.childReady
+      this.child = null
+      this.childReady = false
+      if (this.inFlight) {
+        // died mid-job: tell the UI so it never sits on "transcribing"
+        this.inFlight = null
+        this.emit('event', { type: 'busy', on: false })
+        this.emit('event', { type: 'noResult' })
+      }
+      if (this.queue.length) {
+        if (wasReady) {
+          this.childCrashes = 0
+          this.ensureChild()
+        } else if (this.childCrashes < 4) {
+          const delay = 1000 * 2 ** this.childCrashes++
+          if (this.childBackoff) clearTimeout(this.childBackoff)
+          this.childBackoff = setTimeout(() => {
+            this.childBackoff = null
+            if (this.queue.length) this.ensureChild()
+          }, delay)
+        } else {
+          this.queue.length = 0
+          this.emit('event', { type: 'error', error: 'ASR process crashed repeatedly', soft: true })
+        }
+      }
+    }
     c.stderr?.on('data', (d) => console.warn('[asr]', String(d).trim().slice(0, 300)))
-    c.on('error', (err) => console.warn('[asr] spawn error:', err.message))
+    c.on('error', (err) => {
+      console.warn('[asr] spawn error:', err.message)
+      handleChildDown()
+    })
     c.on('message', (m: any) => {
       if (m?.type === 'ready') this.childCrashes = 0
       this.onChild(m)
     })
-    c.on('exit', () => {
-      if (this.child === c) {
-        const wasReady = this.childReady
-        this.child = null
-        this.childReady = false
-        if (this.inFlight) {
-          // died mid-job: tell the UI so it never sits on "transcribing"
-          this.inFlight = null
-          this.emit('event', { type: 'busy', on: false })
-          this.emit('event', { type: 'noResult' })
-        }
-        if (this.queue.length) {
-          if (wasReady) {
-            this.childCrashes = 0
-            this.ensureChild()
-          } else if (this.childCrashes < 4) {
-            const delay = 1000 * 2 ** this.childCrashes++
-            if (this.childBackoff) clearTimeout(this.childBackoff)
-            this.childBackoff = setTimeout(() => {
-              this.childBackoff = null
-              if (this.queue.length) this.ensureChild()
-            }, delay)
-          } else {
-            this.queue.length = 0
-            this.emit('event', { type: 'error', error: 'ASR process crashed repeatedly', soft: true })
-          }
-        }
-      }
-    })
+    c.on('exit', handleChildDown)
     c.send({
       type: 'init',
       warm: s.sttLanguage !== 'en',

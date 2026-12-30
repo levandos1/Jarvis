@@ -15,6 +15,8 @@ test('parseStep click does not misclassify Russian words containing "прав" a
 test('parseStep wait preserves explicit 0 ms', () => {
   assert.deepEqual(parseStep('wait', '0'), { type: 'wait', ms: 0 })
   assert.deepEqual(parseStep('wait', ''), { type: 'wait', ms: 500 })
+  assert.deepEqual(parseStep('wait', '.'), { type: 'wait', ms: 500 })
+  assert.deepEqual(parseStep('wait', '1.2.3'), { type: 'wait', ms: 500 })
 })
 
 test('connectors fromPreset preserves $-patterns in secrets and strips quotes from args', () => {

@@ -137,8 +137,8 @@ namespace JarvisNative
             try
             {
                 ep = Endpoint();
-                ep.GetMasterVolumeLevelScalar(out float l);
-                ep.GetMute(out bool m);
+                Marshal.ThrowExceptionForHR(ep.GetMasterVolumeLevelScalar(out float l));
+                Marshal.ThrowExceptionForHR(ep.GetMute(out bool m));
                 return new Dictionary<string, object> { ["level"] = (int)Math.Round(l * 100), ["muted"] = m };
             }
             finally
@@ -156,20 +156,20 @@ namespace JarvisNative
                 {
                     var ctx = Guid.Empty;
                     ep = Endpoint();
-                    ep.GetMasterVolumeLevelScalar(out float cur);
+                    Marshal.ThrowExceptionForHR(ep.GetMasterVolumeLevelScalar(out float cur));
                     switch (action)
                     {
-                        case "set": ep.SetMasterVolumeLevelScalar((float)Math.Max(0, Math.Min(100, level)) / 100f, ref ctx); ep.SetMute(false, ref ctx); break;
-                        case "up": ep.SetMasterVolumeLevelScalar((float)Math.Min(1, cur + (step <= 0 ? 10 : step) / 100.0), ref ctx); ep.SetMute(false, ref ctx); break;
-                        case "down": ep.SetMasterVolumeLevelScalar((float)Math.Max(0, cur - (step <= 0 ? 10 : step) / 100.0), ref ctx); break;
-                        case "mute": ep.SetMute(true, ref ctx); break;
-                        case "unmute": ep.SetMute(false, ref ctx); break;
-                        case "toggle_mute": ep.GetMute(out bool m); ep.SetMute(!m, ref ctx); break;
+                        case "set": Marshal.ThrowExceptionForHR(ep.SetMasterVolumeLevelScalar((float)Math.Max(0, Math.Min(100, level)) / 100f, ref ctx)); Marshal.ThrowExceptionForHR(ep.SetMute(false, ref ctx)); break;
+                        case "up": Marshal.ThrowExceptionForHR(ep.SetMasterVolumeLevelScalar((float)Math.Min(1, cur + (step <= 0 ? 10 : step) / 100.0), ref ctx)); Marshal.ThrowExceptionForHR(ep.SetMute(false, ref ctx)); break;
+                        case "down": Marshal.ThrowExceptionForHR(ep.SetMasterVolumeLevelScalar((float)Math.Max(0, cur - (step <= 0 ? 10 : step) / 100.0), ref ctx)); break;
+                        case "mute": Marshal.ThrowExceptionForHR(ep.SetMute(true, ref ctx)); break;
+                        case "unmute": Marshal.ThrowExceptionForHR(ep.SetMute(false, ref ctx)); break;
+                        case "toggle_mute": Marshal.ThrowExceptionForHR(ep.GetMute(out bool m)); Marshal.ThrowExceptionForHR(ep.SetMute(!m, ref ctx)); break;
                         case "get": break;
                         default: throw new Exception($"unknown volume action '{action}'");
                     }
-                    ep.GetMasterVolumeLevelScalar(out float l2);
-                    ep.GetMute(out bool m2);
+                    Marshal.ThrowExceptionForHR(ep.GetMasterVolumeLevelScalar(out float l2));
+                    Marshal.ThrowExceptionForHR(ep.GetMute(out bool m2));
                     return new Dictionary<string, object> { ["level"] = (int)Math.Round(l2 * 100), ["muted"] = m2 };
                 }
                 finally
@@ -225,8 +225,8 @@ namespace JarvisNative
             var outp = new List<Dictionary<string, object>>();
             WithSessions((app, pid, vol) =>
             {
-                vol.GetMasterVolume(out float l);
-                vol.GetMute(out bool m);
+                Marshal.ThrowExceptionForHR(vol.GetMasterVolume(out float l));
+                Marshal.ThrowExceptionForHR(vol.GetMute(out bool m));
                 outp.Add(new Dictionary<string, object> { ["app"] = app, ["pid"] = pid, ["level"] = (int)Math.Round(l * 100), ["muted"] = m });
             });
             return outp;
@@ -244,20 +244,20 @@ namespace JarvisNative
                 {
                     if (!name.ToLowerInvariant().Contains(q)) return;
                     hits++;
-                    vol.GetMasterVolume(out float cur);
+                    Marshal.ThrowExceptionForHR(vol.GetMasterVolume(out float cur));
                     switch (action)
                     {
-                        case "set": vol.SetMasterVolume((float)Math.Max(0, Math.Min(100, level)) / 100f, ref ctx); vol.SetMute(false, ref ctx); break;
-                        case "up": vol.SetMasterVolume((float)Math.Min(1, cur + (step <= 0 ? 10 : step) / 100.0), ref ctx); vol.SetMute(false, ref ctx); break;
-                        case "down": vol.SetMasterVolume((float)Math.Max(0, cur - (step <= 0 ? 10 : step) / 100.0), ref ctx); break;
-                        case "mute": vol.SetMute(true, ref ctx); break;
-                        case "unmute": vol.SetMute(false, ref ctx); break;
-                        case "toggle_mute": vol.GetMute(out bool mt); vol.SetMute(!mt, ref ctx); break;
+                        case "set": Marshal.ThrowExceptionForHR(vol.SetMasterVolume((float)Math.Max(0, Math.Min(100, level)) / 100f, ref ctx)); Marshal.ThrowExceptionForHR(vol.SetMute(false, ref ctx)); break;
+                        case "up": Marshal.ThrowExceptionForHR(vol.SetMasterVolume((float)Math.Min(1, cur + (step <= 0 ? 10 : step) / 100.0), ref ctx)); Marshal.ThrowExceptionForHR(vol.SetMute(false, ref ctx)); break;
+                        case "down": Marshal.ThrowExceptionForHR(vol.SetMasterVolume((float)Math.Max(0, cur - (step <= 0 ? 10 : step) / 100.0), ref ctx)); break;
+                        case "mute": Marshal.ThrowExceptionForHR(vol.SetMute(true, ref ctx)); break;
+                        case "unmute": Marshal.ThrowExceptionForHR(vol.SetMute(false, ref ctx)); break;
+                        case "toggle_mute": Marshal.ThrowExceptionForHR(vol.GetMute(out bool mt)); Marshal.ThrowExceptionForHR(vol.SetMute(!mt, ref ctx)); break;
                         case "get": break;
                         default: throw new Exception($"unknown app volume action '{action}'");
                     }
-                    vol.GetMasterVolume(out float l2);
-                    vol.GetMute(out bool m2);
+                    Marshal.ThrowExceptionForHR(vol.GetMasterVolume(out float l2));
+                    Marshal.ThrowExceptionForHR(vol.GetMute(out bool m2));
                     results.Add(new Dictionary<string, object> { ["app"] = name, ["pid"] = pid, ["level"] = (int)Math.Round(l2 * 100), ["muted"] = m2 });
                 });
                 if (hits == 0) throw new Exception($"no app named '{app}' is playing sound right now (see the list of audio apps)");
@@ -350,7 +350,7 @@ namespace JarvisNative
         {
             var clamped = Math.Max(0, Math.Min(100, level));
             var ps = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop; Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Brightness={clamped}; Timeout=1}} | Out-Null\"")
-            { CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true };
+            { CreateNoWindow = true, UseShellExecute = false };
             using (var p = Process.Start(ps))
             {
                 if (!p.WaitForExit(10000))

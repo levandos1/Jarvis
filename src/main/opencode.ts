@@ -229,6 +229,7 @@ export class Opencode extends EventEmitter {
         XDG_CONFIG_HOME: join(root, 'config'),
         XDG_STATE_HOME: join(root, 'state'),
         XDG_CACHE_HOME: join(root, 'cache'),
+        OPENCODE_SERVER_USERNAME: 'opencode',
         OPENCODE_SERVER_PASSWORD: this.serverPassword,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(this.cfgJson()),
         OPENCODE_DISABLE_AUTOUPDATE: '1',
@@ -246,12 +247,14 @@ export class Opencode extends EventEmitter {
       p.stderr.on('data', (d) => console.warn('[opencode]', d.toString().trim()))
       p.on('error', (err) => {
         console.error('[opencode] spawn error', err)
-        if (this.proc === p) this.proc = null
+        if (this.proc !== p) return
+        this.proc = null
         this.setStatus('error', String(err?.message || err))
       })
       p.on('exit', (code) => {
         console.warn('[opencode] exited', code)
-        if (this.proc === p) this.proc = null
+        if (this.proc !== p) return
+        this.proc = null
         if (this.status === 'stopped' || this.status === 'sleeping') return
         this.setStatus('error', 'opencode exited')
         // self-heal: restart with a short back-off (max 4 times in a row)

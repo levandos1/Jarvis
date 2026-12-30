@@ -66,6 +66,7 @@ export class SpeechQueue {
   private draining = false
   private playing = false
   private epoch = 0
+  private highlightGen = 0
 
   constructor(private deps: SpeechQueueDeps) {}
 
@@ -128,6 +129,7 @@ export class SpeechQueue {
 
   private async drain() {
     const startEpoch = this.epoch
+    let lastEpoch = startEpoch
     let spokeAny = false
     this.draining = true
     this.deps.onDrainStart()
@@ -138,8 +140,12 @@ export class SpeechQueue {
           cur.done()
           continue
         }
+        lastEpoch = cur.epoch
         try {
-          if (cur.highlights.length) this.deps.onShowHighlights(cur.highlights)
+          if (cur.highlights.length) {
+            this.highlightGen++
+            this.deps.onShowHighlights(cur.highlights)
+          }
           if (!cur.ok) {
             this.deps.onSpoken(cur.text)
             spokeAny = true
@@ -154,13 +160,25 @@ export class SpeechQueue {
             this.playing = true
             this.prefetchNext()
             this.deps.onSubtitle(cur.text)
-            await Promise.race([
-              this.deps.onPlay(wav, cur.fx, cur.volume),
-              new Promise<void>((r) => setTimeout(r, wavMillis(wav) + 8000))
-            ])
+            let fallbackTimer: NodeJS.Timeout | null = null
+            try {
+              await Promise.race([
+                this.deps.onPlay(wav, cur.fx, cur.volume),
+                new Promise<void>((r) => {
+                  fallbackTimer = setTimeout(r, wavMillis(wav) + 8000)
+                })
+              ])
+            } finally {
+              if (fallbackTimer) clearTimeout(fallbackTimer)
+            }
             this.playing = false
           }
-          if (cur.clearHighlights) setTimeout(() => this.deps.onClearHighlights(), 500)
+          if (cur.clearHighlights) {
+            const gen = this.highlightGen
+            setTimeout(() => {
+              if (this.highlightGen === gen) this.deps.onClearHighlights()
+            }, 500)
+          }
         } catch (e) {
           this.playing = false
           console.error('[tts] failed', e)
@@ -171,7 +189,7 @@ export class SpeechQueue {
     } finally {
       this.playing = false
       this.draining = false
-      this.deps.onDrainEnd(spokeAny, this.epoch !== startEpoch)
+      this.deps.onDrainEnd(spokeAny, this.epoch !== lastEpoch)
     }
   }
 }

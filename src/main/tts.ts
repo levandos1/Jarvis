@@ -59,6 +59,7 @@ class PiperVoice {
       { cwd: dirname(this.exe), env: piperEnv(), windowsHide: true }
     )
     p.stdout.on('data', (d) => {
+      if (this.proc !== p) return
       this.buf += d.toString()
       let i: number
       while ((i = this.buf.indexOf('\n')) >= 0) {
@@ -74,6 +75,7 @@ class PiperVoice {
       if (msg) console.warn(`[piper:${this.id}]`, msg)
     })
     p.on('error', (err) => {
+      if (this.proc !== p) return
       this.proc = null
       this.buf = ''
       for (const j of this.queue.splice(0)) j.reject(err)
@@ -82,6 +84,7 @@ class PiperVoice {
       // handled via exit/timeout
     })
     p.on('exit', () => {
+      if (this.proc !== p) return
       this.proc = null
       this.buf = ''
       for (const j of this.queue.splice(0)) j.reject(new Error('piper exited'))
@@ -114,6 +117,7 @@ class PiperVoice {
     } catch {}
     this.proc = null
     this.buf = ''
+    for (const j of this.queue.splice(0)) j.reject(new Error('piper disposed'))
   }
 }
 

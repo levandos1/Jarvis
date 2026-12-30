@@ -1,7 +1,8 @@
 // Reads office documents as compact, model-friendly text.
 // DOCX paragraphs are numbered [#n] exactly as doc_edit counts them (top-level body paragraphs).
-import { closeSync, openSync, readFileSync, readSync } from 'fs'
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'fs'
 import { extname } from 'path'
+import { StringDecoder } from 'string_decoder'
 import JSZip from 'jszip'
 import { splitBody, allParagraphs, wText, aText, attr, decode } from './xml'
 
@@ -54,7 +55,7 @@ async function readDocx(path: string) {
       const rows = allParagraphs(it.xml, 'w:tr').map((r) => allParagraphs(r.xml, 'w:tc').map((c) => allParagraphs(c.xml).map((p) => wText(p.xml)).join(' ').trim()).join(' | '))
       out.push(`[table ${ti}]\n` + rows.map((r) => '  | ' + r + ' |').join('\n'))
     } else if (/^<w:sdt(?:\s|>)/.test(it.xml)) {
-      const sdtContent = /<w:sdtContent(?:\s[^>]*)?>([\s\S]*?)<\/w:sdtContent>/.exec(it.xml)?.[1] ?? ''
+      const sdtContent = allParagraphs(it.xml, 'w:sdtContent')[0]?.xml ?? ''
       for (const p of allParagraphs(sdtContent, 'w:p')) {
         const t = wText(p.xml).trim()
         if (t) out.push(`[sdt] ${t}`)
@@ -116,7 +117,7 @@ async function readPptx(path: string) {
 async function readXlsx(path: string) {
   const zip = await loadZip(path)
   const ss = await zip.file('xl/sharedStrings.xml')?.async('string')
-  const shared = ss ? allParagraphs(ss, 'si').map((s) => [...s.xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => decode(m[1])).join('')) : []
+  const shared = ss ? allParagraphs(ss, 'si').map((s) => [...s.xml.matchAll(/<t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/t>/g)].map((m) => decode(m[1])).join('')) : []
   const wb = (await zip.file('xl/workbook.xml')?.async('string')) ?? ''
   const wbRels = await relsMap(zip, 'xl/_rels/workbook.xml.rels')
   const sheetEntries: { name: string; file: string }[] = []
@@ -150,7 +151,7 @@ async function readXlsx(path: string) {
             t === 's'
               ? shared[+(v ?? -1)] ?? ''
               : t === 'inlineStr'
-                ? [...c.xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => decode(m[1])).join('')
+                ? [...c.xml.matchAll(/<t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/t>/g)].map((m) => decode(m[1])).join('')
                 : decode(v ?? '')
           return val || f ? `${ref}=${val}${f ? ` (=${decode(f)})` : ''}` : ''
         })
@@ -175,12 +176,17 @@ async function readPdf(path: string) {
   }
 }
 
-function readTextCapped(path: string, maxBytes: number): string {
+function readTextCapped(path: string, maxBytes: number): { text: string; byteTruncated: boolean } {
   const fd = openSync(path, 'r')
   try {
+    const fileSize = fstatSync(fd).size
     const buf = Buffer.allocUnsafe(maxBytes)
     const n = readSync(fd, buf, 0, maxBytes, 0)
-    return buf.subarray(0, n).toString('utf8')
+    const byteTruncated = fileSize > n
+    const decoder = new StringDecoder('utf8')
+    const chunk = buf.subarray(0, n)
+    const text = byteTruncated ? decoder.write(chunk) : decoder.end(chunk)
+    return { text, byteTruncated }
   } finally {
     closeSync(fd)
   }
@@ -189,6 +195,7 @@ function readTextCapped(path: string, maxBytes: number): string {
 export async function readDocument(path: string, maxChars = 40000): Promise<string> {
   const ext = extname(path).toLowerCase()
   let r: { header: string; body: string }
+  let byteTruncated = false
   if (ext === '.docx' || ext === '.docm' || ext === '.dotx') r = await readDocx(path)
   else if (ext === '.pptx' || ext === '.pptm') r = await readPptx(path)
   else if (ext === '.xlsx' || ext === '.xlsm') r = await readXlsx(path)
@@ -197,10 +204,25 @@ export async function readDocument(path: string, maxChars = 40000): Promise<stri
     throw new Error(`${ext} is an old/foreign format: convert it first with doc_convert (to "docx"/"pptx"/"pdf"), then read the result`)
   else {
     const maxBytes = Math.max(4096, Math.min(2_000_000, maxChars * 4))
-    let t = readTextCapped(path, maxBytes)
-    if (ext === '.html' || ext === '.htm') t = decode(t.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '').replace(/<br\s*\/?>|<\/(p|div|h\d|li|tr)>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n')
+    const capped = readTextCapped(path, maxBytes)
+    byteTruncated = capped.byteTruncated
+    let t = capped.text
+    if (ext === '.html' || ext === '.htm') {
+      t = decode(
+        t
+          .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
+          .replace(/<(script|style)\b[\s\S]*$/gi, '')
+          .replace(/<br\s*\/?>|<\/(p|div|h\d|li|tr)>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+      ).replace(/\n{3,}/g, '\n\n')
+    }
     r = { header: `${ext.slice(1).toUpperCase() || 'TEXT'} · ${t.length} chars`, body: t }
   }
-  const body = r.body.length > maxChars ? r.body.slice(0, maxChars) + `\n… [truncated: ${r.body.length - maxChars} more chars — read again with a larger max_chars]` : r.body
+  const body =
+    r.body.length > maxChars
+      ? r.body.slice(0, maxChars) + `\n… [truncated: ${r.body.length - maxChars} more chars — read again with a larger max_chars]`
+      : byteTruncated
+        ? r.body + '\n… [truncated: file exceeded byte limit — read again with a larger max_chars]'
+        : r.body
   return `${r.header}\n${body}`
 }

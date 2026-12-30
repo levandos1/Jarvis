@@ -37,7 +37,8 @@ export function parseStep(type: RoutineStep['type'], v: string, after?: number):
     case 'keys': return { type, keys: t.replace(/\s+scan$/i, ''), ...(/\sscan$/i.test(t) ? { scan: true } : {}), ...extra }
     case 'wait': {
       const raw = t.replace(/[^\d.]/g, '')
-      return { type, ms: raw === '' ? 500 : Math.max(0, Number(raw)), ...extra }
+      const n = Number(raw)
+      return { type, ms: raw === '' || !Number.isFinite(n) ? 500 : Math.max(0, n), ...extra }
     }
     case 'move': {
       const p = pt(t) ?? { x: 0, y: 0 }

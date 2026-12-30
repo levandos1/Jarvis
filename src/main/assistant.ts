@@ -110,6 +110,7 @@ export class Assistant extends EventEmitter implements Hub {
     super()
     const base = dataDir()
     this.speech = new SpeechEngine(base, () => this.settings())
+    this.speech.on('event', (e: SpeechEvent) => void this.onSpeech(e))
     this.tts = new Tts(
       { piperExe: pathsFor(base).piperExe, voice: (id) => pathsFor(base).voice(id) },
       join(this.tmpDir, 'tts'),
@@ -253,7 +254,6 @@ export class Assistant extends EventEmitter implements Hub {
     })
     this.watchdog = setInterval(() => this.checkWatchdog(), 5000)
 
-    this.speech.on('event', (e: SpeechEvent) => void this.onSpeech(e))
     this.speech.start()
     void this.opencode.start()
     this.prewarmVoices()

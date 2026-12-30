@@ -17,15 +17,20 @@ function Editor({ initial, onClose }: { initial: Partial<Routine>; onClose: () =
   const [phrases, setPhrases] = useState<string[]>(initial.phrases ?? [])
   const [draft, setDraft] = useState('')
   const [rows, setRows] = useState(() => (initial.steps ?? [blank('say')]).map(newRow))
+  const parseDraftPhrases = (raw: string) => raw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean)
   const addPhrase = () => {
-    const p = draft.trim()
-    if (p && !phrases.includes(p)) setPhrases([...phrases, p])
+    const incoming = parseDraftPhrases(draft)
+    if (incoming.length) setPhrases([...phrases, ...incoming.filter((p) => !phrases.includes(p))])
     setDraft('')
   }
-  const canSave = Boolean(name.trim() && phrases.length)
+  const canSave = Boolean(name.trim() && (phrases.length > 0 || parseDraftPhrases(draft).length > 0))
   const save = async () => {
     if (!canSave) return
-    await api.invoke(IPC.routinesSave, { id: initial.id, name: name.trim(), phrases, steps: rows.map((r) => r.step) })
+    const nextPhrases = [...phrases]
+    for (const p of parseDraftPhrases(draft)) if (!nextPhrases.includes(p)) nextPhrases.push(p)
+    setPhrases(nextPhrases)
+    setDraft('')
+    await api.invoke(IPC.routinesSave, { id: initial.id, name: name.trim(), phrases: nextPhrases, steps: rows.map((r) => r.step) })
     onClose()
   }
   return (
