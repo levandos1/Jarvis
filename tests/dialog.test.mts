@@ -300,3 +300,10 @@ test('endpointing: bargeHit uses snappier silence threshold', () => {
   assert.ok(computeEndMs('wake', 500, false, true) >= 750 && computeEndMs('wake', 500, false, true) <= 1050)
   assert.ok(computeEndMs('wake', 500, false, true) < computeEndMs('wake', 500, true, false))
 })
+
+test('echo filter: catches truncated streaming last word and misheard onset word', () => {
+  assert.equal(isSpeechEcho('слушаю сэр да', 'Слушаю, сэр. Далеко на север.', 0), true)
+  assert.equal(isSpeechEcho('слушаю сэр нет', 'Слушаю, сэр. Далеко на север.', 0), false)
+  assert.equal(isSpeechEcho('ну на северном берегу', 'На северном берегу стоял маяк.', 0), true)
+  assert.equal(isSpeechEcho('нет лучше скажи сколько', 'На северном берегу стоял маяк.', 0), false)
+})

@@ -1212,7 +1212,7 @@ export class Assistant extends EventEmitter implements Hub {
         const ans = await this.ask(q, opts, 20)
         const ok = /^(да|разреш|давай|ок|окей|конечно|валяй|можно|yes|yeah|allow|ok|okay|sure|go|do it|proceed)/i.test(ans.trim())
         if (ok) this.grantedThreads.add(tid)
-        if (!ok) void this.say(ru ? 'Понял, управление отклонено.' : 'Understood, control declined.')
+        if (!ok) void this.say(ru ? 'Понял, управление отклонено.' : 'Understood, control declined.', [], { expectReply: 'no' })
         return ok
       })()
     }

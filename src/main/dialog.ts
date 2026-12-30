@@ -242,23 +242,29 @@ export function isSpeechEcho(text: string, lastSpokenText: string, elapsedMs: nu
   }
   const spokenWords = normSpoken.split(' ').filter(Boolean)
   if (words.length > spokenWords.length) return false
-  const wordMatches = (a: string, b: string) => a === b || (a.length > 3 && b.length > 3 && phraseScore(a, b) >= 0.8)
+  const wordMatches = (a: string, b: string, isLast: boolean) =>
+    a === b || (a.length > 3 && b.length > 3 && phraseScore(a, b) >= 0.8) || (isLast && a.length >= 2 && b.startsWith(a))
   const maxSpan = words.length + 1
-  for (let start = 0; start < spokenWords.length; start++) {
-    if (!wordMatches(words[0], spokenWords[start])) continue
+  const matchFrom = (start: number, wordOffset: number): boolean => {
     const end = Math.min(spokenWords.length, start + maxSpan)
     let hits = 0
     let cursor = start
-    for (const w of words) {
+    for (let wi = wordOffset; wi < words.length; wi++) {
+      const w = words[wi]
+      const isLast = wi === words.length - 1
       for (let j = cursor; j < end; j++) {
-        if (wordMatches(w, spokenWords[j])) {
+        if (wordMatches(w, spokenWords[j], isLast)) {
           hits++
           cursor = j + 1
           break
         }
       }
     }
-    if (hits / words.length >= SPEECH_ECHO_OVERLAP) return true
+    return hits / words.length >= SPEECH_ECHO_OVERLAP
+  }
+  for (let start = 0; start < spokenWords.length; start++) {
+    if (wordMatches(words[0], spokenWords[start], words.length === 1) && matchFrom(start, 0)) return true
+    if (words.length >= 4 && wordMatches(words[1], spokenWords[start], false) && matchFrom(start, 1)) return true
   }
   return false
 }
