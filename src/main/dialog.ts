@@ -24,16 +24,27 @@ export function followupSecondsFor(expectReply: ExpectReply, baseSeconds: number
 
 const QUESTION_OFFER_RE = /(?:^|[\s,;(])(могу попробовать|попробовать|хотите|сделать ещё|продолжить|подсказать|нужно ещё|чем ещё помочь|чем могу помочь|shall i|would you like|want me to|anything else|how can i help)(?=$|[\s,.;!?…])/iu
 const CLOSURE_RE = /(?:^|\s)(пожалуйста|всегда к вашим услугам|рад помочь|не за что|спокойной ночи|доброй ночи|до встречи|до свидания|готово|выполнено|сделано|принято|запущен[аоы]?|открыт[аоы]?|открыл|закрыт[аоы]?|закрыл|выключен[аоы]?|включён[аоы]?|включен[аоы]?|громкость|звук выключен|звук включён|на паузе|рабочий стол|youre welcome|my pleasure|anytime|goodnight|good night|goodbye|done|launched|opened|closed|muted|unmuted|volume at|desktop)(?=$|\s)/iu
+const ASSISTANT_DISMISSAL_RE = /(?:^|\s)(как скажете|как пожелаете|если захотите вернуться|если понадоблюсь|я рядом|обращайтесь|просто позовите|зовите если|всегда к вашим услугам|рад помочь|не за что|до встречи|до свидания|доброй ночи|спокойной ночи|let me know if you need|im right here|i am here if you need|as you wish|very good sir|always at your service|my pleasure|good night|goodbye)(?=$|\s)/iu
+
+export function collapseRepeats(norm: string): string {
+  const words = norm.split(' ').filter(Boolean)
+  const out: string[] = []
+  for (const w of words) {
+    if (out[out.length - 1] !== w) out.push(w)
+  }
+  return out.join(' ')
+}
 
 export function inferExpectReply(text: string, explicit?: ExpectReply, isFastCommand?: boolean): ExpectReply {
-  if (explicit) return explicit
-  if (isFastCommand) return 'no'
+  if (explicit === 'no' || isFastCommand) return 'no'
   const trimmed = text.trim()
-  if (!trimmed) return 'maybe'
-  if (/[?？]\s*$/.test(trimmed)) return 'yes'
+  if (!trimmed) return explicit ?? 'maybe'
+  if (explicit === 'yes' || /[?？]\s*$/.test(trimmed)) return 'yes'
   const tail = trimmed.split(/(?<=[.!?…])\s+/).pop() || trimmed
-  if (QUESTION_OFFER_RE.test(tail)) return 'yes'
   const norm = normalize(trimmed)
+  if (norm && !QUESTION_OFFER_RE.test(tail) && ASSISTANT_DISMISSAL_RE.test(norm)) return 'no'
+  if (explicit === 'maybe') return 'maybe'
+  if (QUESTION_OFFER_RE.test(tail)) return 'yes'
   if (!norm) return 'maybe'
   if (norm.split(' ').length <= 10 && CLOSURE_RE.test(norm)) return 'no'
   return 'maybe'
@@ -45,10 +56,11 @@ const BACKCHANNEL_SET = new Set([
 ])
 
 const PAUSE_RE = /^(подожди|подождите|постой|секунду|секундочку|минутку|минуточку|пауза|на паузу|притормози|стой|погоди|wait|wait a second|wait a sec|hold on|pause|one second|one moment|hang on|just a second)$/
-const RESUME_RE = /^(продолжай|продолжи|продолжайте|давай дальше|дальше|читай дальше|говори дальше|договаривай|сними с паузы|continue|go on|keep going|resume|carry on)$/
+const PAUSE_LEAD_RE = /^(?:(?:сейчас|вообще|ну|ладно|эй|слушай|стоп|так|подожди|погоди|стой)\s+){0,3}(подожди|подождите|погоди|постой|секунду|секундочку|минутку|минуточку|пауза|притормози|стой)$/
+const RESUME_RE = /^(?:(?:ладно|ну|хорошо|окей|ок|давай|ага|всё|понятно|ясно|alright|ok|okay|well|fine)\s+)?(продолжай|продолжи|продолжайте|давай дальше|дальше|читай дальше|говори дальше|договаривай|сними с паузы|continue|go on|keep going|resume|carry on)$/
 const THANKS_RE = /^(спасибо|спасибо большое|спасибо огромное|спасибо джарвис|благодарю|мерси|от души|thanks|thank you|thanks a lot|thank you very much|thank you jarvis)$/
 const FAREWELL_RE = /^(пока|до свидания|до встречи|спокойной ночи|доброй ночи|отбой|bye|goodbye|goodnight|good night|see you|see ya)$/
-const HARD_CLOSE_RE = /^(нет спасибо|спасибо нет|спасибо не надо|не надо|ничего не надо|ничего не нужно|больше ничего|всё спасибо|спасибо всё|на этом всё|пока всё|no thanks|nothing else|thats all|that is all|all done|im good|no need)$/
+const HARD_CLOSE_RE = /^(да нет|да не|нет|не|не ничего|нет ничего|ничего|да ничего|ничего не надо|ничего не нужно|не надо|не нужно|нет спасибо|спасибо нет|спасибо не надо|больше ничего|всё спасибо|спасибо всё|на этом всё|пока всё|всё достаточно|всё хватит|ладно всё|ладно пока|окей спасибо|хорошо спасибо|да всё|нет всё|всё не надо|no|nope|nah|no thanks|nothing|nothing else|no nothing|thats all|that is all|all done|im good|no need)$/
 const SOFT_CLOSE_RE = /^(понял|понятно|ясно|окей|ок|хорошо|ладно|отлично|супер|круто|класс|угу|ага|всё|достаточно|принято|готово|got it|understood|okay|ok|alright|cool|great|all good|sounds good|fine|nice)$/
 
 export function isBackchannel(text: string): boolean {
@@ -57,13 +69,16 @@ export function isBackchannel(text: string): boolean {
 }
 
 export function isPauseCommand(text: string): boolean {
-  const n = normalize(text)
-  return Boolean(n) && PAUSE_RE.test(n)
+  const c = collapseRepeats(normalize(text))
+  if (!c) return false
+  if (PAUSE_RE.test(c)) return true
+  const words = c.split(' ')
+  return words.length <= 4 && PAUSE_LEAD_RE.test(c)
 }
 
 export function isResumeCommand(text: string): boolean {
-  const n = normalize(text)
-  return Boolean(n) && RESUME_RE.test(n)
+  const c = collapseRepeats(normalize(text))
+  return Boolean(c) && RESUME_RE.test(c)
 }
 
 export function isBargeControlPhrase(text: string): boolean {
@@ -90,14 +105,14 @@ export function classifyFollowupUtterance(
   expectReply: ExpectReply,
   hasPausedSpeech: boolean
 ): FollowupIntent {
-  const n = normalize(text)
-  if (!n) return 'silent-close'
-  if (hasPausedSpeech && isResumeCommand(n)) return 'resume'
-  if (isStopCommand(n)) return 'stop'
-  if (THANKS_RE.test(n)) return 'thanks'
-  if (FAREWELL_RE.test(n)) return 'farewell'
-  if (HARD_CLOSE_RE.test(n)) return 'silent-close'
-  if (expectReply !== 'yes' && SOFT_CLOSE_RE.test(n)) return 'silent-close'
+  const c = collapseRepeats(normalize(text))
+  if (!c) return 'silent-close'
+  if (hasPausedSpeech && isResumeCommand(c)) return 'resume'
+  if (isStopCommand(c)) return 'stop'
+  if (THANKS_RE.test(c)) return 'thanks'
+  if (FAREWELL_RE.test(c)) return 'farewell'
+  if (HARD_CLOSE_RE.test(c)) return 'silent-close'
+  if (expectReply !== 'yes' && SOFT_CLOSE_RE.test(c)) return 'silent-close'
   return 'command'
 }
 

@@ -237,6 +237,7 @@ test('turn-taking: inferExpectReply and followupSecondsFor', () => {
   assert.equal(inferExpectReply('Открыл Firefox, сэр.', undefined, false), 'no')
   assert.equal(inferExpectReply('Готово, сэр.', undefined, true), 'no')
   assert.equal(inferExpectReply('Любой текст?', 'no', false), 'no')
+  assert.equal(inferExpectReply('Как скажете, сэр. Если захотите вернуться — я рядом.', 'maybe'), 'no')
   assert.equal(inferExpectReply('Сегодня в Москве облачно и плюс двенадцать градусов.'), 'maybe')
 
   assert.equal(followupSecondsFor('no', 7), 0)
@@ -256,6 +257,9 @@ test('turn-taking: classifyFollowupUtterance handles close, thanks, farewell, pa
   assert.equal(classifyFollowupUtterance('спокойной ночи', 'yes', false), 'farewell')
   assert.equal(classifyFollowupUtterance('стоп', 'yes', true), 'stop')
   assert.equal(classifyFollowupUtterance('нет спасибо', 'yes', false), 'silent-close')
+  assert.equal(classifyFollowupUtterance('Да нет, нет, нет.', 'yes', false), 'silent-close')
+  assert.equal(classifyFollowupUtterance('Не-не-не, ничего, ничего', 'maybe', false), 'silent-close')
+  assert.equal(classifyFollowupUtterance('Да нет, нет, о рассказе как раз.', 'yes', false), 'command')
   assert.equal(classifyFollowupUtterance('понял', 'maybe', false), 'silent-close')
   assert.equal(classifyFollowupUtterance('хорошо', 'yes', false), 'command')
   assert.equal(classifyFollowupUtterance('открой телеграм', 'maybe', false), 'command')
@@ -268,11 +272,14 @@ test('barge-in classifiers: backchannels, pause/resume, control stems, word coun
   assert.equal(isBackchannel('открой браузер'), false)
 
   assert.equal(isPauseCommand('подожди'), true)
+  assert.equal(isPauseCommand('Погоди, погоди'), true)
+  assert.equal(isPauseCommand('Сейчас вообще. Погоди, погоди'), true)
   assert.equal(isPauseCommand('секундочку'), true)
   assert.equal(isPauseCommand('hold on'), true)
   assert.equal(isPauseCommand('подожди я хочу спросить'), false)
 
   assert.equal(isResumeCommand('продолжай'), true)
+  assert.equal(isResumeCommand('Ладно, продолжай'), true)
   assert.equal(isResumeCommand('давай дальше'), true)
   assert.equal(isResumeCommand('go on'), true)
 

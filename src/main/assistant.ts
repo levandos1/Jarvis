@@ -595,6 +595,7 @@ export class Assistant extends EventEmitter implements Hub {
   private openFollowup() {
     if (this.commandListening && this.state === 'listening') return
     const secs = followupSecondsFor(this.lastExpectReply, this.settings().followupSeconds)
+    console.log(`[dialog] followup expect=${this.lastExpectReply} secs=${secs}`)
     if (secs <= 0) {
       this.inSoftFollowup = false
       this.setState('idle')
@@ -1039,6 +1040,7 @@ export class Assistant extends EventEmitter implements Hub {
     if (!sentences.length) return Promise.resolve()
     if (!opts.silent || opts.expectReply !== undefined) {
       this.lastExpectReply = inferExpectReply(clean, opts.expectReply, opts.isFastCommand)
+      console.log(`[dialog] say expect=${this.lastExpectReply} explicit=${opts.expectReply ?? 'auto'}`)
     }
 
     const s = this.settings()
