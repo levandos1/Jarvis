@@ -174,13 +174,31 @@ function ThreadBar({ onProcess }: { onProcess: () => void }) {
   const [draft, setDraft] = useState('')
   const cur = ts.threads.find((x) => x.id === ts.currentId)
   const title = cur?.title || t('threads.newTitle')
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown)
+    }
+  }, [open])
+
   return (
-    <>
+    <div ref={wrapRef}>
       <div className="thread-bar">
         <button className="icon-btn" title={t('threads.history')} onClick={() => setOpen(!open)} style={open ? { color: 'var(--accent)' } : undefined}>
           <History size={18} />
         </button>
-        <div className="thread-title" title={title}>
+        <div className="thread-title" title={title} onClick={() => setOpen(!open)} style={{ cursor: 'pointer' }}>
           {title}
         </div>
         <button className="btn sm" onClick={onProcess} title={t('process.title')}>
@@ -249,7 +267,7 @@ function ThreadBar({ onProcess }: { onProcess: () => void }) {
           </motion.div>
         )}
       </AnimatePresence>
-    </>
+    </div>
   )
 }
 
@@ -429,10 +447,22 @@ export function AssistantPage() {
                 {locale === 'ru' ? 'управляю ПК' : 'controlling PC'}
               </span>
             )}
-            <span className={'chip ' + (status.tts === 'ready' ? 'ok' : 'warn')}>
-              <i className="dot" />
-              {t('chip.voice')}
-            </span>
+            {status.voiceVramPaused ? (
+              <button
+                className="chip warn"
+                style={{ cursor: 'pointer', background: 'transparent' }}
+                title={t('chip.voiceVramHint')}
+                onClick={() => void api.invoke(IPC.voiceReload)}
+              >
+                <i className="dot" />
+                {t('chip.voiceVram')}
+              </button>
+            ) : (
+              <span className={'chip ' + (status.clone === 'starting' ? 'warn' : status.tts === 'ready' ? 'ok' : 'warn')}>
+                <i className="dot" />
+                {status.clone === 'starting' ? t('chip.voiceLoading') : t('chip.voice')}
+              </span>
+            )}
           </div>
         </div>
 

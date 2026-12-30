@@ -477,9 +477,14 @@ export function SettingsPage() {
                     <Switch on={s.voiceFx} onChange={(v) => patch({ voiceFx: v })} />
                   </Row>
                   {hasF5 && (
-                    <Row label={t('settings.cloneIdle')} hint={t('settings.cloneIdleHint')}>
-                      <Slider value={s.cloneIdleMinutes} min={0} max={60} step={5} onChange={(v) => patch({ cloneIdleMinutes: v })} />
-                    </Row>
+                    <>
+                      <Row label={t('settings.cloneIdle')} hint={t('settings.cloneIdleHint')}>
+                        <Slider value={s.cloneIdleMinutes} min={0} max={60} step={5} onChange={(v) => patch({ cloneIdleMinutes: v })} />
+                      </Row>
+                      <Row label={t('settings.vramGuard')} hint={t('settings.vramGuardHint')}>
+                        <Switch on={s.vramGuard !== false} onChange={(v) => patch({ vramGuard: v })} />
+                      </Row>
+                    </>
                   )}
                 </Group>
               </>

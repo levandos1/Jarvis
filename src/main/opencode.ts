@@ -326,6 +326,8 @@ export class Opencode extends EventEmitter {
 
   /** Start a brand-new conversation (fresh opencode session) and make it current. */
   async newThread() {
+    await this.wake()
+    if (this.status !== 'ready') return
     const s = await this.req('POST', '/session', {})
     this.threads.add(s.id)
     this.useSession(s.id)
@@ -334,6 +336,9 @@ export class Opencode extends EventEmitter {
   async switchThread(threadId: string) {
     const t = this.threads.get(threadId)
     if (!t) return
+    await this.wake()
+    if (this.status !== 'ready') return
+    if (this.isBusy) await this.abort()
     if (!(await this.sessionExists(t.sessionId))) {
       this.threads.remove(threadId)
       return this.ensureSession().then(() => this.useSession(this.sessionId))
@@ -345,6 +350,8 @@ export class Opencode extends EventEmitter {
   async deleteThread(threadId: string) {
     const t = this.threads.get(threadId)
     if (!t) return
+    await this.wake()
+    if (this.status !== 'ready') return
     const wasCurrent = this.threads.current?.id === threadId
     try {
       await this.req('DELETE', `/session/${t.sessionId}`)
@@ -367,6 +374,10 @@ export class Opencode extends EventEmitter {
 
   async history(): Promise<ChatItem[]> {
     if (!this.sessionId) return []
+    if (this.status !== 'ready') {
+      await this.wake()
+      if ((this.status as string) !== 'ready') return []
+    }
     try {
       const msgs = await this.req<any[]>('GET', `/session/${this.sessionId}/message`)
       const out: ChatItem[] = []
@@ -383,7 +394,7 @@ export class Opencode extends EventEmitter {
           }
         }
       }
-      return out.slice(-80)
+      return out.slice(-200)
     } catch {
       return []
     }

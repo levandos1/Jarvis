@@ -5,7 +5,7 @@ import { normalize } from '../shared/textmatch'
  * with the native helper and answered with a short spoken confirmation — "louder" takes ~300 ms instead of an agent turn.
  */
 export interface FastAction {
-  kind: 'volume' | 'media' | 'desktop'
+  kind: 'volume' | 'media' | 'desktop' | 'voice'
   action: string
   level?: number
   step?: number
@@ -70,6 +70,14 @@ export function matchFast(raw: string): FastAction | null {
   if (/^(продолжи|продолжай( играть)?|сними с паузы|resume( the)?( music| playback)?|unpause|play)$/.test(strip)) return { kind: 'media', action: 'play_pause', say: ['Продолжаю.', 'Resuming.'] }
   if (/^(следующий( трек| песня| клип)?|дальше|следующая( песня)?|переключи( трек)?|next( track| song)?|skip( this)?( track| song)?)$/.test(strip)) return { kind: 'media', action: 'next', say: ['Следующий.', 'Next.'] }
   if (/^(предыдущий( трек| песня)?|назад|предыдущая( песня)?|previous( track| song)?|go back|last (track|song))$/.test(strip)) return { kind: 'media', action: 'previous', say: ['Предыдущий.', 'Previous.'] }
+
+  // ---- local voice engine (VRAM unload / reload)
+  if (/^(загрузи|верни|подними|восстанови)( локальный)? голос( обратно)?$/.test(strip) || /^(reload|restore|load)( the)?( local)? voice( back)?$/.test(strip)) {
+    return { kind: 'voice', action: 'reload', say: ['Загружаю голос, сэр.', 'Reloading voice, sir.'] }
+  }
+  if (/^(выгрузи|отключи|убери)( локальный)? голос( для игры)?$/.test(strip) || /^освободи (видеопамять|врем|vram)$/.test(strip) || /^(unload|free)( the)?( local)? voice$/.test(strip) || /^free vram$/.test(strip)) {
+    return { kind: 'voice', action: 'unload', say: ['Выгружаю голос, сэр.', 'Unloading voice, sir.'] }
+  }
 
   // ---- desktop
   if (/^(сверни все( окна)?|покажи рабочий стол|убери все окна|show( the)? desktop|minimi[sz]e all( windows)?|hide all windows)$/.test(strip)) return { kind: 'desktop', action: 'show_desktop', say: ['Рабочий стол, сэр.', 'Desktop, sir.'] }

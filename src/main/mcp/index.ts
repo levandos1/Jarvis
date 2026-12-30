@@ -30,6 +30,7 @@ export interface Hub {
   isVision(): boolean
   askVision(jpeg: Buffer, question: string): Promise<string>
   confirmControl(what: string): Promise<boolean>
+  controlVoiceEngine?(action: 'reload' | 'unload'): Promise<string>
 }
 
 export class JarvisMcp implements ToolContext {

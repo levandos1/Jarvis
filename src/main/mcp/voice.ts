@@ -59,4 +59,16 @@ export function registerVoiceTools(s: McpServer, ctx: ToolContext) {
     h.clearHighlight()
     return text('cleared')
   })
+
+  s.registerTool(
+    'voice_engine',
+    {
+      description: 'Reload or unload the local F5-TTS voice model (e.g. unload to free GPU VRAM for a game/app, or reload when the user wants voice back).',
+      inputSchema: { action: z.enum(['reload', 'unload']) }
+    },
+    async ({ action }) => {
+      if (!h.controlVoiceEngine) return err('Voice engine control is unavailable.')
+      return text(await h.controlVoiceEngine(action))
+    }
+  )
 }

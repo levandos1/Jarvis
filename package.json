@@ -86,7 +86,8 @@
         "filter": [
           "icon.png",
           "native/**",
-          "vendor/**"
+          "vendor/**",
+          "voice/**"
         ]
       },
       {

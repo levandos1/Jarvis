@@ -48,6 +48,7 @@ const INVOKE_CHANNELS = new Set<string>([
   IPC.providersDisconnect,
   IPC.voiceExtra,
   IPC.voicePreview,
+  IPC.voiceReload,
   IPC.ocrLangs
 ])
 

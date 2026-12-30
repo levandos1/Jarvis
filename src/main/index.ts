@@ -327,6 +327,7 @@ function applySettings(patch: Partial<Settings>) {
     syncHud()
   }
   if (patch.cloneIdleMinutes !== undefined) assistant.f5.idleMinutes = patch.cloneIdleMinutes
+  if (patch.vramGuard !== undefined) assistant.syncVramGuard()
   if (patch.voiceRu || patch.voiceEn || patch.voiceEnabled !== undefined) assistant.prewarmVoices()
   assistant.emitStatus()
   return next
@@ -537,6 +538,7 @@ function wireIpc() {
     const wav = await assistant.tts.synth(text, voice, assistant.settings().voiceSpeed, lang)
     hudWin?.webContents.send(IPC.ttsPlay, { id: 'preview-' + Date.now(), wav, fx: assistant.settings().voiceFx, volume: assistant.settings().voiceVolume })
   })
+  ipcMain.handle(IPC.voiceReload, () => assistant.reloadLocalVoice('ui'))
   let ocrLangsCache: string | null = null
   ipcMain.handle(IPC.ocrLangs, async () => {
     if (ocrLangsCache) return ocrLangsCache

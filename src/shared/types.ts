@@ -54,6 +54,7 @@ export interface Settings {
   /** MCP connectors (Gmail, Calendar, GitHub, Notion, …): extra tools for the agent */
   connectors: ConnectorConfig[]
   cloneIdleMinutes: number
+  vramGuard: boolean
   sttV2: boolean
   wakeAck: 'always' | 'wake-only' | 'off'
   customSystemPrompt: string
@@ -104,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customProvider: { enabled: false, name: 'Custom', baseURL: '', apiKey: '', models: '' },
   connectors: [],
   cloneIdleMinutes: 10,
+  vramGuard: true,
   sttV2: false,
   wakeAck: 'always',
   customSystemPrompt: '',
@@ -324,6 +326,7 @@ export interface AppStatus {
   turnStartedAt?: number
   controlling?: boolean
   clone?: 'off' | 'starting' | 'ready' | 'error'
+  voiceVramPaused?: boolean
 }
 
 export const IPC = {
@@ -397,6 +400,7 @@ export const IPC = {
   providersDisconnect: 'providers:disconnect',
   voiceExtra: 'voice:extra',
   voicePreview: 'voice:preview',
+  voiceReload: 'voice:reload',
   ocrLangs: 'ocr:langs',
   micLog: 'mic:log',
   assetsChanged: 'assets:changed',

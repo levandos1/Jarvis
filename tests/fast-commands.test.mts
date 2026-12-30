@@ -20,6 +20,14 @@ test('media and desktop', () => {
   assert.equal(matchFast('show desktop')?.action, 'show_desktop')
   assert.equal(matchFast('сверни все окна')?.kind, 'desktop')
 })
+test('voice engine reload and unload', () => {
+  assert.deepEqual(matchFast('Джарвис, верни голос обратно')?.action, 'reload')
+  assert.equal(matchFast('загрузи голос')?.kind, 'voice')
+  assert.equal(matchFast('reload voice')?.action, 'reload')
+  assert.equal(matchFast('выгрузи голос')?.action, 'unload')
+  assert.equal(matchFast('освободи видеопамять')?.kind, 'voice')
+  assert.equal(matchFast('unload voice')?.action, 'unload')
+})
 test('does not hijack real requests', () => {
   assert.equal(matchFast('включи музыку Daft Punk'), null)
   assert.equal(matchFast('какая громкость у этого трека в оригинале и почему так'), null)

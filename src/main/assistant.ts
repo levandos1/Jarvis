@@ -13,6 +13,9 @@ import { SpeechEngine, SpeechEvent } from './speech/engine'
 import { Tts, splitSentences, detectLang, speakable } from './tts'
 import { Overlay } from './overlay'
 import { F5Sidecar } from './f5'
+import { CannedVoiceLibrary, type CannedVoiceKind } from './canned-voice'
+import { resourcePath } from './paths'
+import { VramMonitor, type VramSnapshot } from './vram-guard'
 import { buildSystemExtra } from './agent-prompt'
 import { matchFast } from './fast-commands'
 import { pathsFor } from './models'
@@ -63,6 +66,12 @@ export class Assistant extends EventEmitter implements Hub {
   readonly speech: SpeechEngine
   readonly tts: Tts
   readonly f5 = new F5Sidecar()
+  private readonly cannedVoice = new CannedVoiceLibrary((file) => resourcePath('voice', 'canned', file))
+  private vramMonitor: VramMonitor
+  private voiceVramPaused = false
+  private loadingClipPlayedForBoot = false
+  private announceReadyOnLoad = false
+  private vramSampleTimer: NodeJS.Timeout | null = null
   readonly mcp: JarvisMcp
   opencode!: Opencode
 
@@ -130,10 +139,31 @@ export class Assistant extends EventEmitter implements Hub {
       this.f5
     )
     this.f5.idleMinutes = this.settings().cloneIdleMinutes
+    this.vramMonitor = new VramMonitor({
+      isEnabled: () => this.settings().vramGuard !== false && this.isUsingF5Voice() && this.f5.available(),
+      shouldPoll: () => this.f5.state === 'ready' || this.f5.state === 'starting' || this.voiceVramPaused,
+      getState: () => ({ f5Loaded: this.f5.state === 'ready' || this.f5.state === 'starting', paused: this.voiceVramPaused }),
+      onAction: (action, snap) => {
+        if (action === 'unload') void this.unloadLocalVoiceForVram(snap)
+        else void this.reloadLocalVoice('auto')
+      }
+    })
     this.f5.on('state', (st) => {
+      if (st === 'ready') {
+        this.loadingClipPlayedForBoot = false
+        this.voiceVramPaused = false
+        this.clearVoiceLoading()
+        this.emitStatus()
+        if (this.announceReadyOnLoad && !this.userSpeaking && this.speakingDepth === 0) {
+          this.announceReadyOnLoad = false
+          void this.playCanned('vram_on')
+        }
+        void this.prepareAcks()
+        return
+      }
+      if (st === 'off') this.loadingClipPlayedForBoot = false
       this.emitStatus()
-      if (st === 'ready' || st === 'error') this.clearVoiceLoading()
-      if (st === 'ready') void this.prepareAcks()
+      if (st === 'error') this.clearVoiceLoading()
     })
     this.mcp = new JarvisMcp(this)
     this.speechQueue = new SpeechQueue({
@@ -298,11 +328,131 @@ export class Assistant extends EventEmitter implements Hub {
     const s = this.settings()
     if (!s.voiceEnabled) {
       if (this.f5.state !== 'off') this.f5.stop()
+      this.vramMonitor.sync()
       return
     }
-    for (const v of new Set([s.voiceRu, s.voiceEn])) this.tts.warm(v)
+    for (const v of new Set([s.voiceRu, s.voiceEn])) {
+      if (this.voiceVramPaused && this.tts.isF5Voice(v)) continue
+      this.tts.warm(v)
+    }
     void this.prepareAcks()
     if (!this.tts.isF5Voice(s.voiceRu) && !this.tts.isF5Voice(s.voiceEn) && this.f5.state !== 'off') this.f5.stop()
+    this.vramMonitor.sync()
+  }
+
+  private isUsingF5Voice(): boolean {
+    const s = this.settings()
+    return s.voiceEnabled && (this.tts.isF5Voice(s.voiceRu) || this.tts.isF5Voice(s.voiceEn))
+  }
+
+  syncVramGuard() {
+    this.vramMonitor.sync()
+    this.emitStatus()
+  }
+
+  private async playCanned(kind: CannedVoiceKind, opts: { subtitle?: boolean } = {}): Promise<boolean> {
+    const s = this.settings()
+    if (!s.voiceEnabled) return false
+    const clip = this.cannedVoice.pick(kind)
+    if (!clip) return false
+    const playId = uid()
+    let playTimeout: NodeJS.Timeout | null = null
+    this.speakingDepth++
+    this.speech.speaking(true)
+    if (opts.subtitle !== false) {
+      this.voiceLoadingSubtitle = false
+      this.emit('subtitle', clip.text)
+    }
+    try {
+      await Promise.race([
+        this.play({ id: playId, wav: clip.wav, fx: s.voiceFx, volume: s.voiceVolume }),
+        new Promise<void>((r) => {
+          playTimeout = setTimeout(r, wavMillis(clip.wav) + 4000)
+        })
+      ])
+      return true
+    } catch {
+      return false
+    } finally {
+      if (playTimeout) clearTimeout(playTimeout)
+      this.speakingDepth = Math.max(0, this.speakingDepth - 1)
+      if (this.speakingDepth === 0) {
+        this.speech.speaking(false)
+        if (opts.subtitle !== false) this.emit('subtitle', '')
+      }
+    }
+  }
+
+  async unloadLocalVoiceForVram(snap?: VramSnapshot): Promise<string> {
+    if (this.voiceVramPaused && this.f5.state === 'off') return 'voice already unloaded'
+    this.voiceVramPaused = true
+    this.announceReadyOnLoad = false
+    this.loadingClipPlayedForBoot = false
+    this.emitStatus()
+    const usedBeforeMB = snap?.usedMB ?? this.vramMonitor.latest?.usedMB ?? 0
+    const ru = this.lastLang === 'ru'
+    const pct = snap && snap.totalMB > 0 ? Math.round((snap.usedMB / snap.totalMB) * 100) : 0
+    const msg = snap
+      ? ru
+        ? `🎮 Видеопамять заполнена (${pct}%) — выгружаю голос, пока отвечу текстом.`
+        : `🎮 GPU memory is nearly full (${pct}%) — unloading voice and switching to text for now.`
+      : ru
+        ? '🎮 Выгружаю локальный голос, чтобы освободить видеопамять. Пока отвечу текстом.'
+        : '🎮 Unloading local voice to free GPU memory. Replying in text for now.'
+    this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
+
+    const waitEnd = Date.now() + 4000
+    while (this.speakingDepth > 0 && Date.now() < waitEnd) {
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    if (this.speakingDepth === 0) {
+      await this.playCanned('vram_off')
+    }
+    this.f5.stop()
+    if (this.vramSampleTimer) clearTimeout(this.vramSampleTimer)
+    if (usedBeforeMB > 0) {
+      this.vramSampleTimer = setTimeout(() => {
+        this.vramSampleTimer = null
+        void this.vramMonitor.sampleNow().then((after) => {
+          if (after) this.vramMonitor.policy.recordFreed(usedBeforeMB, after.usedMB)
+        })
+      }, 4000)
+    }
+    return 'local voice unloaded to free GPU VRAM'
+  }
+
+  async reloadLocalVoice(source: 'ui' | 'voice' | 'auto' | 'agent'): Promise<string> {
+    if (!this.isUsingF5Voice() || !this.f5.available()) return 'local F5 voice is not active'
+    this.voiceVramPaused = false
+    this.announceReadyOnLoad = true
+    if (source !== 'auto') this.vramMonitor.policy.grantManualGrace()
+    this.vramMonitor.sync()
+    this.emitStatus()
+    const ru = this.lastLang === 'ru'
+    if (this.f5.state === 'ready') {
+      this.announceReadyOnLoad = false
+      void this.playCanned('vram_on')
+      return 'local voice is already ready'
+    }
+    const msg =
+      source === 'auto'
+        ? ru
+          ? '🔊 Видеопамять освободилась — загружаю голос обратно…'
+          : '🔊 GPU memory cleared — reloading local voice…'
+        : ru
+          ? '🔊 Загружаю локальный голос обратно…'
+          : '🔊 Reloading local voice…'
+    this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
+    if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
+    if (!this.loadingClipPlayedForBoot) {
+      this.loadingClipPlayedForBoot = true
+      void this.playCanned('loading')
+    }
+    return 'reloading local voice'
+  }
+
+  controlVoiceEngine(action: 'reload' | 'unload'): Promise<string> {
+    return action === 'reload' ? this.reloadLocalVoice('agent') : this.unloadLocalVoiceForVram(undefined)
   }
 
   // ---------------------------------------------------------------- status/state
@@ -322,6 +472,7 @@ export class Assistant extends EventEmitter implements Hub {
       tts: this.tts.available(s.voiceEn) || this.tts.available(s.voiceRu) ? 'ready' : 'missing-voice',
       listeningForWake: this.speech.ready && s.wakeEnabled,
       clone: this.f5.state,
+      voiceVramPaused: this.voiceVramPaused || undefined,
       message: this.bannerMessage || undefined,
       activity: this.activity || undefined,
       steps: this.liveSteps.length ? this.liveSteps : undefined,
@@ -825,10 +976,16 @@ export class Assistant extends EventEmitter implements Hub {
 
     const curS = this.settings()
     const targetVoice = this.lastLang === 'ru' ? curS.voiceRu : curS.voiceEn
-    if (curS.voiceEnabled && this.tts.isF5Voice(targetVoice) && this.f5.state !== 'ready') {
+    if (curS.voiceEnabled && this.tts.isF5Voice(targetVoice) && this.f5.state !== 'ready' && !this.voiceVramPaused) {
+      if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
       const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
       this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
       this.showVoiceLoading(this.lastLang)
+      if (!this.loadingClipPlayedForBoot) {
+        this.loadingClipPlayedForBoot = true
+        this.announceReadyOnLoad = true
+        void this.playCanned('loading', { subtitle: false })
+      }
     }
 
     if (isStopCommand(text)) {
@@ -851,9 +1008,13 @@ export class Assistant extends EventEmitter implements Hub {
       return
     }
 
-    // instant commands (volume, media keys, desktop) never wait for the model
+    // instant commands (volume, media keys, desktop, voice engine) never wait for the model
     const fast = matchFast(text)
     if (fast) {
+      if (fast.kind === 'voice') {
+        void this.controlVoiceEngine(fast.action as 'reload' | 'unload')
+        return
+      }
       try {
         if (fast.kind === 'volume') await this.win.call('volume', { action: fast.action, level: fast.level, step: fast.step })
         else if (fast.kind === 'media') await this.win.call('keys', { keys: { play_pause: 'playpause', next: 'nexttrack', previous: 'prevtrack' }[fast.action] })
@@ -1052,9 +1213,17 @@ export class Assistant extends EventEmitter implements Hub {
     let voice = lang === 'ru' ? s.voiceRu : s.voiceEn
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'jarvis-high' : 'ru_RU-jarvis-medium'
-    const ok = s.voiceEnabled && this.tts.available(voice)
     this.lastSpeechAt = Date.now()
     this.emit('chat', { id: uid(), kind: 'say', text: clean, at: Date.now() } satisfies ChatItem)
+
+    if (this.tts.isF5Voice(voice) && (this.voiceVramPaused || this.f5.state !== 'ready')) {
+      if (!this.voiceVramPaused && this.f5.state === 'off' && s.voiceEnabled) {
+        void this.f5.ensure().catch(() => {})
+      }
+      return Promise.resolve()
+    }
+
+    const ok = s.voiceEnabled && this.tts.available(voice)
 
     return this.speechQueue.enqueue(sentences, {
       lang,
@@ -1375,7 +1544,9 @@ export class Assistant extends EventEmitter implements Hub {
     if (this.controlTimer) clearTimeout(this.controlTimer)
     if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
     if (this.bargeDuckTimer) clearTimeout(this.bargeDuckTimer)
-    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = this.bargeDuckTimer = null
+    if (this.vramSampleTimer) clearTimeout(this.vramSampleTimer)
+    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = this.bargeDuckTimer = this.vramSampleTimer = null
+    this.vramMonitor.stop()
     this.speechQueue.cancel()
     this.speech.dispose()
     this.tts.dispose()
