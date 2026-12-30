@@ -3,7 +3,7 @@ import { app, screen } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { spawn } from 'child_process'
-import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, Settings, ToolEvent } from '../shared/types'
+import type { AppStatus, AssistantState, ChatItem, ExpectReply, HighlightTarget, PermissionRequest, Routine, Settings, ToolEvent } from '../shared/types'
 import { phraseScore, normalize } from '../shared/textmatch'
 import { SettingsStore, MemoryStore, RoutineStore, ThreadStore, dataDir } from './store'
 import { Opencode } from './opencode'
@@ -20,6 +20,13 @@ import {
   AckGuard,
   appendSpokenHistory,
   autoFollowupSeconds,
+  classifyFollowupUtterance,
+  followupSecondsFor,
+  inferExpectReply,
+  isBackchannel,
+  isIgnoreReply,
+  isPauseCommand,
+  isResumeCommand,
   isSpeechEcho,
   isStopCommand,
   resolvePostSpeechAction,
@@ -103,6 +110,11 @@ export class Assistant extends EventEmitter implements Hub {
   private runningRoutine = false
   private lastSpokenText = ''
   private lastSpokenAt = 0
+  private lastExpectReply: ExpectReply = 'maybe'
+  private inSoftFollowup = false
+  private bargeDucked = false
+  private bargeDuckTimer: NodeJS.Timeout | null = null
+  private pendingInterruptedContext = ''
   private voiceLoadingSubtitle = false
   private voiceLoadingTimer: NodeJS.Timeout | null = null
 
@@ -140,6 +152,17 @@ export class Assistant extends EventEmitter implements Hub {
         this.lastSpokenAt = Date.now()
       },
       onPlay: (wav, fx, volume) => this.play({ id: uid(), wav, fx, volume }),
+      onPausePlayback: () => {
+        this.emit('pausePlayback')
+        for (const [, r] of this.playResolvers) r()
+        this.playResolvers.clear()
+      },
+      onResumePlayback: (id) =>
+        new Promise<void>((resolve) => {
+          this.playResolvers.set(id, resolve)
+          this.emit('resumePlayback', id)
+        }),
+      onDuckPlayback: (gain) => this.emit('duckPlayback', gain),
       onMuteWait: (id, ms) =>
         new Promise<void>((r) => {
           const t = setTimeout(() => {
@@ -156,12 +179,14 @@ export class Assistant extends EventEmitter implements Hub {
         this.speech.speaking(true)
         this.setState('speaking')
       },
-      onDrainEnd: (spokeAny, interrupted) => {
+      onDrainEnd: (spokeAny, interrupted, paused) => {
         this.speakingDepth = Math.max(0, this.speakingDepth - 1)
         this.lastSpeechAt = Date.now()
         if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
         if (this.speakingDepth === 0) {
+          this.setBargeDuck(false)
           this.speech.speaking(false)
+          if (paused) return
           this.emit('subtitle', '')
           if (this.state === 'speaking') {
             const next = resolvePostSpeechAction(this.followupContext(interrupted))
@@ -337,11 +362,23 @@ export class Assistant extends EventEmitter implements Hub {
         void this.opencode.wake() // the agent may be unloaded while idle: start it while the user is still talking
         this.onWake()
         break
+      case 'bargeStart':
+        if (this.speakingDepth === 0 || this.askResolve) break
+        if (!e.isWake && !e.isControl && isSpeechEcho(e.text, this.lastSpokenText, 0)) break
+        console.log('[barge] ducking on:', JSON.stringify(e.text), `wake=${e.isWake} ctrl=${e.isControl}`)
+        this.setBargeDuck(true)
+        break
+      case 'bargeCancel':
+        this.setBargeDuck(false)
+        break
       case 'wakeRejected':
         console.log('[speech] wake rejected:', JSON.stringify(e.text))
-        this.backToRest()
+        this.setBargeDuck(false)
+        if (!e.bargeIn || this.speakingDepth === 0) this.backToRest()
         break
       case 'noResult':
+        this.setBargeDuck(false)
+        if (e.bargeIn && this.speakingDepth > 0) break
         if (this.state !== 'idle') console.log(`[speech] noResult (state=${this.state}, cmd=${this.commandListening})`)
         this.backToRest()
         break
@@ -362,13 +399,14 @@ export class Assistant extends EventEmitter implements Hub {
           const quiet = this.silentFollowup
           this.silentFollowup = false
           console.log(`[speech] mode->wake (timedOut=${!!e.timedOut}, silent=${quiet}) -> idle`)
+          if (this.speakingDepth === 0) this.emit('subtitle', '')
           this.setState('idle')
           if (shouldPlaySleepEarcon(!!e.timedOut, quiet)) this.emit('earcon', 'sleep')
         }
         break
       case 'transcript':
-        console.log(`[speech] transcript text=${JSON.stringify(e.text)} raw=${JSON.stringify(e.raw)} viaWake=${e.viaWake} lang=${e.lang} (${e.ms}ms)`)
-        await this.onTranscript(e.text, e.lang, e.viaWake)
+        console.log(`[speech] transcript text=${JSON.stringify(e.text)} raw=${JSON.stringify(e.raw)} viaWake=${e.viaWake} bargeIn=${!!e.bargeIn} lang=${e.lang} (${e.ms}ms)`)
+        await this.onTranscript(e.text, e.lang, e.viaWake, !!e.bargeIn)
         break
     }
   }
@@ -507,15 +545,65 @@ export class Assistant extends EventEmitter implements Hub {
       pendingConfirms: this.pendingConfirms.size,
       hasControlPrompt: !!this.controlPrompt,
       followupSeconds: this.settings().followupSeconds,
+      expectReply: this.lastExpectReply,
       interrupted
     }
   }
 
+  private setBargeDuck(duck: boolean) {
+    if (this.bargeDuckTimer) {
+      clearTimeout(this.bargeDuckTimer)
+      this.bargeDuckTimer = null
+    }
+    if (duck) {
+      if (!this.bargeDucked) {
+        this.bargeDucked = true
+        this.emit('duckPlayback', 0.1)
+      }
+      this.bargeDuckTimer = setTimeout(() => this.setBargeDuck(false), 5000)
+      return
+    }
+    if (this.bargeDucked) {
+      this.bargeDucked = false
+      this.emit('duckPlayback', 1)
+    }
+  }
+
+  private pauseSpeaking(withWakeEarcon = false) {
+    const ru = this.lastLang === 'ru'
+    this.setBargeDuck(false)
+    if (!this.speechQueue.pause(this.lastExpectReply)) return
+    this.silentFollowup = true
+    this.inSoftFollowup = false
+    this.commandListening = true
+    this.speech.listenFor(Math.max(this.settings().followupSeconds, 8))
+    this.setState('listening')
+    this.emit('subtitle', ru ? 'На паузе — скажите «продолжай»' : 'Paused — say "continue"')
+    if (withWakeEarcon) this.emit('wake')
+  }
+
+  private resumeSpeaking(): boolean {
+    if (!this.speechQueue.hasPaused()) return false
+    this.silentFollowup = false
+    this.inSoftFollowup = false
+    this.commandListening = false
+    this.speech.cancelListen()
+    this.setBargeDuck(false)
+    return this.speechQueue.resume()
+  }
+
   private openFollowup() {
     if (this.commandListening && this.state === 'listening') return
+    const secs = followupSecondsFor(this.lastExpectReply, this.settings().followupSeconds)
+    if (secs <= 0) {
+      this.inSoftFollowup = false
+      this.setState('idle')
+      return
+    }
+    this.inSoftFollowup = this.lastExpectReply === 'maybe'
     this.silentFollowup = true
     this.commandListening = true
-    this.speech.listenFor(autoFollowupSeconds(this.settings().followupSeconds))
+    this.speech.listenFor(secs)
     this.setState('listening')
   }
 
@@ -609,8 +697,31 @@ export class Assistant extends EventEmitter implements Hub {
     this.setState('listening')
   }
 
-  private async onTranscript(text: string, lang: string, viaWake = false) {
+  private async onTranscript(text: string, lang: string, viaWake = false, bargeIn = false) {
     text = text.trim()
+    if (bargeIn) {
+      this.setBargeDuck(false)
+      if (!viaWake && isSpeechEcho(text, this.lastSpokenText, 0)) {
+        console.log('[barge] echo ignored:', JSON.stringify(text))
+        return
+      }
+      if (!viaWake && isBackchannel(text)) {
+        console.log('[barge] backchannel ignored:', JSON.stringify(text))
+        return
+      }
+      if (isStopCommand(text)) {
+        await this.abortTask()
+        return
+      }
+      if (isPauseCommand(text) || (viaWake && text.length < 2)) {
+        this.pauseSpeaking(viaWake)
+        return
+      }
+      this.pendingInterruptedContext = this.lastSpokenText.slice(-180)
+      if (this.speakingDepth > 0) this.stopSpeaking()
+      await this.handleCommand(text, 'voice', lang, viaWake)
+      return
+    }
     if (!this.askResolve && this.isAckEcho(text)) {
       // Jarvis heard his own "Yes, sir" through the speakers — not a command
       this.commandListening = true
@@ -638,6 +749,10 @@ export class Assistant extends EventEmitter implements Hub {
       return
     }
     this.commandListening = false
+    if (viaWake && this.speechQueue.hasPaused() && isResumeCommand(text)) {
+      this.resumeSpeaking()
+      return
+    }
     if (!text || text.length < 2) {
       // only the wake word was said — keep listening for the actual command, and confirm out loud that we heard it
       this.commandListening = true
@@ -646,17 +761,54 @@ export class Assistant extends EventEmitter implements Hub {
       if (viaWake) void this.ack(lang)
       return
     }
+    if (!viaWake) {
+      const intent = classifyFollowupUtterance(text, this.lastExpectReply, this.speechQueue.hasPaused())
+      if (intent === 'resume') {
+        this.resumeSpeaking()
+        return
+      }
+      if (intent === 'thanks' || intent === 'farewell') {
+        this.inSoftFollowup = false
+        this.lastWasVoice = true
+        this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
+        this.emit('chat', { id: uid(), kind: 'user', text, at: Date.now(), via: 'voice' } satisfies ChatItem)
+        const ru = this.lastLang === 'ru'
+        const reply =
+          intent === 'thanks'
+            ? ru
+              ? Math.random() < 0.5 ? 'Всегда к вашим услугам, сэр.' : 'Рад помочь, сэр.'
+              : Math.random() < 0.5 ? 'Always at your service, sir.' : 'My pleasure, sir.'
+            : ru
+              ? /ночи/i.test(text) ? 'Доброй ночи, сэр.' : 'До встречи, сэр.'
+              : /night/i.test(text) ? 'Good night, sir.' : 'Goodbye, sir.'
+        void this.say(reply, [], { expectReply: 'no' })
+        return
+      }
+      if (intent === 'silent-close') {
+        console.log('[dialog] closed on ack:', JSON.stringify(text))
+        this.inSoftFollowup = false
+        this.speechQueue.clearPaused()
+        this.speech.cancelListen()
+        this.setState('idle')
+        return
+      }
+    }
     if (viaWake && this.settings().wakeAck === 'always') void this.ack(lang)
-    await this.handleCommand(text, 'voice', lang)
+    await this.handleCommand(text, 'voice', lang, viaWake)
   }
 
   /** Entry point for anything the user says or types. */
-  async handleCommand(text: string, via: 'voice' | 'text', lang = '') {
+  async handleCommand(text: string, via: 'voice' | 'text', lang = '', viaWake = false) {
     this.silentFollowup = false
+    const softFollowup = via === 'voice' && !viaWake && this.inSoftFollowup
+    const interruptedContext = this.pendingInterruptedContext
+    this.inSoftFollowup = false
+    this.pendingInterruptedContext = ''
     this.lastSpokenText = ''
     this.turnErrored = false
     this.lastWasVoice = via === 'voice'
     this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
+    this.speechQueue.clearPaused()
     if (this.settings().wakeAck !== 'always') this.ackGuard.interrupt()
     if (this.speakingDepth > 0) this.stopSpeaking()
     if (this.opencode.isBusy) {
@@ -703,7 +855,7 @@ export class Assistant extends EventEmitter implements Hub {
         else if (fast.kind === 'media') await this.win.call('keys', { keys: { play_pause: 'playpause', next: 'nexttrack', previous: 'prevtrack' }[fast.action] })
         else await this.win.call('desktop', { action: fast.action })
         this.emit('chat', { id: uid(), kind: 'system', text: '⚡ ' + fast.say[this.lastLang === 'ru' ? 0 : 1], at: Date.now() } satisfies ChatItem)
-        if (via === 'voice' && fast.kind !== 'media') void this.say(fast.say[this.lastLang === 'ru' ? 0 : 1])
+        if (via === 'voice' && fast.kind !== 'media') void this.say(fast.say[this.lastLang === 'ru' ? 0 : 1], [], { expectReply: 'no', isFastCommand: true })
         return
       } catch (e: any) {
         console.warn('[fast] failed, falling back to the agent:', e?.message || e)
@@ -738,7 +890,9 @@ export class Assistant extends EventEmitter implements Hub {
         vision: this.isVision(),
         time: new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' }),
         custom: s.customSystemPrompt,
-        connectors: (s.connectors ?? []).filter((c) => c.enabled).map((c) => c.id)
+        connectors: (s.connectors ?? []).filter((c) => c.enabled).map((c) => c.id),
+        interruptedContext: interruptedContext || undefined,
+        softFollowup: softFollowup || undefined
       })
       this.nudges = 0
       this.lastSystem = system
@@ -845,6 +999,13 @@ export class Assistant extends EventEmitter implements Hub {
 
   private async onTurnEnd() {
     if (this.opencode?.aborted) this.followupSuppressed = true
+    if (!this.sayCalledThisTurn && isIgnoreReply(this.lastAssistantText)) {
+      console.log('[dialog] passive follow-up ignored by LLM')
+      this.followupSuppressed = true
+      this.inSoftFollowup = false
+      if (this.speakingDepth === 0) this.setState('idle')
+      return
+    }
     // Weaker models sometimes forget to call jarvis_say — speak the response so voice requests aren't truncated.
     if (!this.followupSuppressed && this.lastWasVoice && !this.sayCalledThisTurn && this.lastAssistantText.trim()) {
       const gist = this.lastAssistantText
@@ -870,12 +1031,15 @@ export class Assistant extends EventEmitter implements Hub {
    * Continuous sentence-level speech pipeline: callers (jarvis_say) return immediately while sentences stream and
    * prefetch across both long single-call texts and back-to-back jarvis_say calls with zero gaps or thinking flicker.
    */
-  say(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean } = {}): Promise<void> {
+  say(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean; expectReply?: ExpectReply; isFastCommand?: boolean } = {}): Promise<void> {
     if (!opts.silent) this.sayCalledThisTurn = true
     const clean = speakable(text)
     if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return Promise.resolve()
     const sentences = splitSentences(clean)
     if (!sentences.length) return Promise.resolve()
+    if (!opts.silent || opts.expectReply !== undefined) {
+      this.lastExpectReply = inferExpectReply(clean, opts.expectReply, opts.isFastCommand)
+    }
 
     const s = this.settings()
     const lang = detectLang(clean)
@@ -924,6 +1088,7 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   stopSpeaking() {
+    this.setBargeDuck(false)
     this.ackGuard.interrupt()
     this.speechQueue.cancel()
     this.emit('stopPlayback')
@@ -1207,7 +1372,8 @@ export class Assistant extends EventEmitter implements Hub {
     if (this.sttWatchdog) clearTimeout(this.sttWatchdog)
     if (this.controlTimer) clearTimeout(this.controlTimer)
     if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
-    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = null
+    if (this.bargeDuckTimer) clearTimeout(this.bargeDuckTimer)
+    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = this.bargeDuckTimer = null
     this.speechQueue.cancel()
     this.speech.dispose()
     this.tts.dispose()

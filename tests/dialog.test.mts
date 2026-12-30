@@ -6,6 +6,7 @@ import {
 } from '../src/main/speech/asr.ts'
 import {
   UtteranceEndpointer,
+  computeEndMs,
   isQuietFrame,
   utteranceCapMs,
   VAD_MIN_SILENCE_SEC
@@ -15,6 +16,15 @@ import {
   appendSpokenHistory,
   autoFollowupSeconds,
   canStartAck,
+  classifyFollowupUtterance,
+  countMeaningfulBargeWords,
+  followupSecondsFor,
+  inferExpectReply,
+  isBackchannel,
+  isBargeControlPhrase,
+  isIgnoreReply,
+  isPauseCommand,
+  isResumeCommand,
   isSpeechEcho,
   isStopCommand,
   resolvePostSpeechAction,
@@ -217,4 +227,69 @@ test('prompt: instructs jarvis_say to spell Russian numbers as inflected words',
   assert.match(JARVIS_PROMPT, /тридцать один/)
   assert.match(JARVIS_PROMPT, /сорок три тысячи четыреста тридцать четыре/)
   assert.doesNotMatch(JARVIS_PROMPT, /you have 2 Robux/)
+})
+
+test('turn-taking: inferExpectReply and followupSecondsFor', () => {
+  assert.equal(inferExpectReply('Открыть ещё что-нибудь?', undefined, false), 'yes')
+  assert.equal(inferExpectReply('Могу попробовать другое зеркало.', undefined, false), 'yes')
+  assert.equal(inferExpectReply('Steam запущен, сэр.', undefined, false), 'no')
+  assert.equal(inferExpectReply('Стим запущен, сэр.', undefined, false), 'no')
+  assert.equal(inferExpectReply('Открыл Firefox, сэр.', undefined, false), 'no')
+  assert.equal(inferExpectReply('Готово, сэр.', undefined, true), 'no')
+  assert.equal(inferExpectReply('Любой текст?', 'no', false), 'no')
+  assert.equal(inferExpectReply('Сегодня в Москве облачно и плюс двенадцать градусов.'), 'maybe')
+
+  assert.equal(followupSecondsFor('no', 7), 0)
+  assert.equal(followupSecondsFor('maybe', 7), 3.85)
+  assert.equal(followupSecondsFor('maybe', 15), 4.5)
+  assert.equal(followupSecondsFor('maybe', 4), 3)
+  assert.equal(followupSecondsFor('yes', 7), 7)
+  assert.equal(followupSecondsFor('yes', 4), 7)
+  assert.equal(followupSecondsFor('yes', 0), 0)
+  assert.equal(resolvePostSpeechAction({ ...baseFollowup, expectReply: 'no', interrupted: false }), 'idle')
+})
+
+test('turn-taking: classifyFollowupUtterance handles close, thanks, farewell, pause/resume', () => {
+  assert.equal(classifyFollowupUtterance('продолжай', 'maybe', true), 'resume')
+  assert.equal(classifyFollowupUtterance('дальше', 'maybe', false), 'command')
+  assert.equal(classifyFollowupUtterance('спасибо большое', 'maybe', false), 'thanks')
+  assert.equal(classifyFollowupUtterance('спокойной ночи', 'yes', false), 'farewell')
+  assert.equal(classifyFollowupUtterance('стоп', 'yes', true), 'stop')
+  assert.equal(classifyFollowupUtterance('нет спасибо', 'yes', false), 'silent-close')
+  assert.equal(classifyFollowupUtterance('понял', 'maybe', false), 'silent-close')
+  assert.equal(classifyFollowupUtterance('хорошо', 'yes', false), 'command')
+  assert.equal(classifyFollowupUtterance('открой телеграм', 'maybe', false), 'command')
+})
+
+test('barge-in classifiers: backchannels, pause/resume, control stems, word count, ignore', () => {
+  assert.equal(isBackchannel('угу'), true)
+  assert.equal(isBackchannel('ага'), true)
+  assert.equal(isBackchannel('mhm'), true)
+  assert.equal(isBackchannel('открой браузер'), false)
+
+  assert.equal(isPauseCommand('подожди'), true)
+  assert.equal(isPauseCommand('секундочку'), true)
+  assert.equal(isPauseCommand('hold on'), true)
+  assert.equal(isPauseCommand('подожди я хочу спросить'), false)
+
+  assert.equal(isResumeCommand('продолжай'), true)
+  assert.equal(isResumeCommand('давай дальше'), true)
+  assert.equal(isResumeCommand('go on'), true)
+
+  assert.equal(isBargeControlPhrase('пауз'), true)
+  assert.equal(isBargeControlPhrase('стоп'), true)
+  assert.equal(isBargeControlPhrase('привет как дела'), false)
+
+  assert.equal(countMeaningfulBargeWords('угу'), 0)
+  assert.equal(countMeaningfulBargeWords('а'), 0)
+  assert.equal(countMeaningfulBargeWords('открой стим'), 2)
+
+  assert.equal(isIgnoreReply('[IGNORE]'), true)
+  assert.equal(isIgnoreReply('ignore'), true)
+  assert.equal(isIgnoreReply('Обычный ответ'), false)
+})
+
+test('endpointing: bargeHit uses snappier silence threshold', () => {
+  assert.ok(computeEndMs('wake', 500, false, true) >= 750 && computeEndMs('wake', 500, false, true) <= 1050)
+  assert.ok(computeEndMs('wake', 500, false, true) < computeEndMs('wake', 500, true, false))
 })

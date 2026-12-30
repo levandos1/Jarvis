@@ -1,4 +1,4 @@
-import type { HighlightTarget } from '../shared/types'
+import type { ExpectReply, HighlightTarget } from '../shared/types'
 import type { Tts } from './tts'
 import type { F5Sidecar } from './f5'
 
@@ -14,7 +14,16 @@ export interface SpeechChunk {
   clearHighlights: boolean
   epoch: number
   wav?: Promise<Buffer>
+  resumeAudio?: boolean
   done: () => void
+}
+
+interface PausedSpeechState {
+  current: SpeechChunk | null
+  remaining: SpeechChunk[]
+  hasPausedAudio: boolean
+  pausedAt: number
+  expectReply?: ExpectReply
 }
 
 export function wavMillis(wav: Buffer): number {
@@ -52,9 +61,12 @@ export interface SpeechQueueDeps {
   onClearHighlights(): void
   onSpoken(text: string): void
   onPlay(wav: Buffer, fx: boolean, volume: number): Promise<void>
+  onPausePlayback?(): void
+  onResumePlayback?(playId: string): Promise<void>
+  onDuckPlayback?(gain: number): void
   onMuteWait(id: string, ms: number): Promise<void>
   onDrainStart(): void
-  onDrainEnd(spokeAny: boolean, interrupted: boolean): void
+  onDrainEnd(spokeAny: boolean, interrupted: boolean, paused: boolean): void
 }
 
 /**
@@ -63,6 +75,9 @@ export interface SpeechQueueDeps {
  */
 export class SpeechQueue {
   private queue: SpeechChunk[] = []
+  private currentChunk: SpeechChunk | null = null
+  private pausedState: PausedSpeechState | null = null
+  private pausedThisDrain = false
   private draining = false
   private playing = false
   private epoch = 0
@@ -74,6 +89,8 @@ export class SpeechQueue {
     sentences: string[],
     opts: { lang: 'ru' | 'en'; voice: string; speed: number; fx: boolean; volume: number; ok: boolean; highlights: HighlightTarget[] }
   ): Promise<void> {
+    this.pausedState = null
+    this.pausedThisDrain = false
     const epoch = this.epoch
     return new Promise<void>((resolve) => {
       for (let i = 0; i < sentences.length; i++) {
@@ -98,7 +115,67 @@ export class SpeechQueue {
 
   cancel() {
     this.epoch++
+    this.pausedState = null
+    this.pausedThisDrain = false
+    this.currentChunk = null
     for (const c of this.queue.splice(0)) c.done()
+    this.deps.onDuckPlayback?.(1)
+  }
+
+  pause(expectReply?: ExpectReply): boolean {
+    if (!this.draining && !this.currentChunk && this.queue.length === 0) return false
+    const savedCurrent = this.currentChunk ? { ...this.currentChunk, done: () => {} } : null
+    const savedRemaining = this.queue.splice(0).map((c) => {
+      c.done()
+      return { ...c, done: () => {} }
+    })
+    this.pausedState = {
+      current: savedCurrent,
+      remaining: savedRemaining,
+      hasPausedAudio: this.playing,
+      pausedAt: Date.now(),
+      expectReply
+    }
+    this.pausedThisDrain = true
+    this.epoch++
+    this.deps.onDuckPlayback?.(1)
+    this.deps.onPausePlayback?.()
+    return true
+  }
+
+  hasPaused(maxAgeMs = 120_000): boolean {
+    if (!this.pausedState) return false
+    if (Date.now() - this.pausedState.pausedAt > maxAgeMs) {
+      this.pausedState = null
+      return false
+    }
+    return Boolean(this.pausedState.current || this.pausedState.remaining.length > 0)
+  }
+
+  clearPaused() {
+    this.pausedState = null
+  }
+
+  resume(): boolean {
+    if (!this.hasPaused()) return false
+    const st = this.pausedState!
+    this.pausedState = null
+    this.pausedThisDrain = false
+    const epoch = this.epoch
+    if (st.current) {
+      this.queue.push({
+        ...st.current,
+        epoch,
+        resumeAudio: st.hasPausedAudio && Boolean(this.deps.onResumePlayback),
+        done: () => {}
+      })
+    }
+    for (const c of st.remaining) {
+      this.queue.push({ ...c, epoch, resumeAudio: false, done: () => {} })
+    }
+    this.deps.onDuckPlayback?.(1)
+    if (!this.draining) void this.drain()
+    return true
   }
 
   private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
@@ -131,6 +208,7 @@ export class SpeechQueue {
     const startEpoch = this.epoch
     let lastEpoch = startEpoch
     let spokeAny = false
+    this.pausedThisDrain = false
     this.draining = true
     this.deps.onDrainStart()
     try {
@@ -141,6 +219,7 @@ export class SpeechQueue {
           continue
         }
         lastEpoch = cur.epoch
+        this.currentChunk = cur
         try {
           if (cur.highlights.length) {
             this.highlightGen++
@@ -152,6 +231,24 @@ export class SpeechQueue {
             this.deps.onSubtitle(cur.text)
             const ms = Math.min(6000, 700 + cur.text.length * 55)
             await this.deps.onMuteWait('mute-' + this.deps.uid(), ms)
+          } else if (cur.resumeAudio && this.deps.onResumePlayback) {
+            this.deps.onSpoken(cur.text)
+            spokeAny = true
+            this.playing = true
+            this.prefetchNext()
+            this.deps.onSubtitle(cur.text)
+            let fallbackTimer: NodeJS.Timeout | null = null
+            try {
+              await Promise.race([
+                this.deps.onResumePlayback(this.deps.uid()),
+                new Promise<void>((r) => {
+                  fallbackTimer = setTimeout(r, 45_000)
+                })
+              ])
+            } finally {
+              if (fallbackTimer) clearTimeout(fallbackTimer)
+            }
+            this.playing = false
           } else {
             const wav = await (cur.wav ?? this.synthChunk(cur))
             if (cur.epoch !== this.epoch) continue
@@ -183,13 +280,17 @@ export class SpeechQueue {
           this.playing = false
           console.error('[tts] failed', e)
         } finally {
+          if (this.currentChunk === cur) this.currentChunk = null
           cur.done()
         }
       }
     } finally {
+      this.currentChunk = null
       this.playing = false
       this.draining = false
-      this.deps.onDrainEnd(spokeAny, this.epoch !== lastEpoch)
+      const wasPaused = this.pausedThisDrain
+      this.pausedThisDrain = false
+      this.deps.onDrainEnd(spokeAny, this.epoch !== lastEpoch, wasPaused)
     }
   }
 }

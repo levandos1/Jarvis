@@ -302,6 +302,22 @@ export function SettingsPage() {
                       onChange={(v) => patch({ wakeAck: v })}
                     />
                   </Row>
+                </Group>
+                <Group title={t('sg.dialog')}>
+                  <Row label={t('settings.bargeIn')} hint={t('settings.bargeInHint')}>
+                    <Seg
+                      value={s.bargeInMode ?? 'free'}
+                      options={[
+                        ['free', t('settings.bargeIn.free')],
+                        ['wake', t('settings.bargeIn.wake')],
+                        ['off', t('settings.bargeIn.off')]
+                      ]}
+                      onChange={(v) => patch({ bargeInMode: v })}
+                    />
+                  </Row>
+                  <Row label={t('settings.aecLoopback')} hint={t('settings.aecLoopbackHint')}>
+                    <Switch on={s.aecLoopback !== false} onChange={(v) => patch({ aecLoopback: v })} />
+                  </Row>
                   <Row label={t('settings.listenWindow')} hint={t('settings.listenWindowHint')}>
                     <Slider value={s.followupSeconds} min={3} max={15} step={1} onChange={(v) => patch({ followupSeconds: v })} />
                   </Row>

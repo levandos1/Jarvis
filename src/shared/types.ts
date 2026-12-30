@@ -1,6 +1,8 @@
 export type Lang = 'ru' | 'en'
 export type AssistantState = 'idle' | 'wake' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
 export type OrbStyle = 'holo' | 'radar'
+export type BargeInMode = 'off' | 'wake' | 'free'
+export type ExpectReply = 'yes' | 'maybe' | 'no'
 
 export interface Settings {
   apiKey: string
@@ -36,6 +38,8 @@ export interface Settings {
   hudY: number
   cwd: string
   followupSeconds: number
+  bargeInMode: BargeInMode
+  aecLoopback: boolean
   autoNewThreadMinutes: number
   /** unload the agent server after this many idle minutes (0 = keep it running) */
   agentIdleMinutes: number
@@ -87,6 +91,8 @@ export const DEFAULT_SETTINGS: Settings = {
   hudY: 100,
   cwd: '',
   followupSeconds: 7,
+  bargeInMode: 'free',
+  aecLoopback: true,
   autoNewThreadMinutes: 45,
   agentIdleMinutes: 10,
   freeBlocked: {},
@@ -346,6 +352,9 @@ export const IPC = {
   transcript: 'stt:transcript',
   ttsPlay: 'tts:play',
   ttsStop: 'tts:stop',
+  ttsDuck: 'tts:duck',
+  ttsPause: 'tts:pause',
+  ttsResume: 'tts:resume',
   ttsEnded: 'tts:ended',
   ttsLevel: 'tts:level',
   routines: 'routines:list',

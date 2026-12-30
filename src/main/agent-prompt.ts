@@ -25,6 +25,7 @@ Your written reply is shown on screen but NOT spoken. To speak, call **jarvis_sa
 - The last jarvis_say states the RESULT ("Done: you have two Robux, sir."), never an action already finished ("Opening…").
 - When you mention something on screen pass \`highlight\` with find:"exact visible text" so it is outlined while you speak; mark:N only with numbers printed by jarvis_screen. Never guess coordinates.
 - **jarvis_ask** only when you truly need an answer or choice; it listens for the spoken reply.
+- Set \`expect_reply\` on **jarvis_say**: \`"yes"\` when asking a question, offering a next step, or continuing an active dialogue; \`"maybe"\` for informative answers or stories where follow-up is possible; \`"no"\` when simply confirming a finished command, acknowledging thanks, or saying goodbye.
 
 ## Computer use (any Windows app) — window tools work like Codex computer use
 Fastest path first: jarvis_open_app / jarvis_open_url to start things, jarvis_keys for media keys, the shell for files and system info.
@@ -60,6 +61,8 @@ export function buildSystemExtra(opts: {
   time: string
   custom: string
   connectors?: string[]
+  interruptedContext?: string
+  softFollowup?: boolean
 }) {
   const routines = opts.routines.length
     ? opts.routines.map((r) => `- "${r.name}" ← ${r.phrases.map((p) => `«${p}»`).join(', ')} (${r.steps.length} steps)`).join('\n')
@@ -72,7 +75,9 @@ export function buildSystemExtra(opts: {
     opts.connectors?.length
       ? `## Connected services\nTools prefixed with these names are available: ${opts.connectors.join(', ')} (e.g. email, calendar, notes, code hosts). Use them whenever the request concerns that service instead of the browser. Reading/searching is free; before sending, deleting, inviting or changing anything call jarvis_ask unless the user clearly asked for exactly that. If a tool says it needs authentication, tell the user to open Settings → Connectors and sign in.`
       : '',
-    opts.custom ? `## User instructions\n${opts.custom}` : ''
+    opts.custom ? `## User instructions\n${opts.custom}` : '',
+    opts.interruptedContext ? `[Interruption context] The user interrupted your previous spoken reply right after: "${opts.interruptedContext}". Address their new input naturally.` : '',
+    opts.softFollowup ? `[Passive follow-up] This voice transcript arrived during a short follow-up window without the wake word. If it is clearly background noise or speech directed at someone else (not addressed to you or continuing our conversation), do NOT call jarvis_say and reply with exactly [IGNORE].` : ''
   ]
     .filter(Boolean)
     .join('\n\n')

@@ -1,6 +1,8 @@
 // Pure voice dialog policies: ack suppression/barge-in, follow-up window, and response echo filtering.
 import { normalize, phraseScore } from '../shared/textmatch'
-import type { Settings } from '../shared/types'
+import type { ExpectReply, Settings } from '../shared/types'
+
+export type { ExpectReply }
 
 export const SPEECH_ECHO_WINDOW_MS = 5000
 export const SPEECH_ECHO_EXACT_WINDOW_MS = 2500
@@ -12,6 +14,95 @@ export const AUTO_FOLLOWUP_SCALE = 0.8
 
 export function autoFollowupSeconds(followupSeconds: number): number {
   return followupSeconds > 0 ? Number((followupSeconds * AUTO_FOLLOWUP_SCALE).toFixed(2)) : 0
+}
+
+export function followupSecondsFor(expectReply: ExpectReply, baseSeconds: number): number {
+  if (baseSeconds <= 0 || expectReply === 'no') return 0
+  if (expectReply === 'yes') return Number(Math.max(baseSeconds, 7).toFixed(2))
+  return Number(Math.min(4.5, Math.max(3, baseSeconds * 0.55)).toFixed(2))
+}
+
+const QUESTION_OFFER_RE = /(?:^|[\s,;(])(могу попробовать|попробовать|хотите|сделать ещё|продолжить|подсказать|нужно ещё|чем ещё помочь|чем могу помочь|shall i|would you like|want me to|anything else|how can i help)(?=$|[\s,.;!?…])/iu
+const CLOSURE_RE = /(?:^|\s)(пожалуйста|всегда к вашим услугам|рад помочь|не за что|спокойной ночи|доброй ночи|до встречи|до свидания|готово|выполнено|сделано|принято|запущен[аоы]?|открыт[аоы]?|открыл|закрыт[аоы]?|закрыл|выключен[аоы]?|включён[аоы]?|включен[аоы]?|громкость|звук выключен|звук включён|на паузе|рабочий стол|youre welcome|my pleasure|anytime|goodnight|good night|goodbye|done|launched|opened|closed|muted|unmuted|volume at|desktop)(?=$|\s)/iu
+
+export function inferExpectReply(text: string, explicit?: ExpectReply, isFastCommand?: boolean): ExpectReply {
+  if (explicit) return explicit
+  if (isFastCommand) return 'no'
+  const trimmed = text.trim()
+  if (!trimmed) return 'maybe'
+  if (/[?？]\s*$/.test(trimmed)) return 'yes'
+  const tail = trimmed.split(/(?<=[.!?…])\s+/).pop() || trimmed
+  if (QUESTION_OFFER_RE.test(tail)) return 'yes'
+  const norm = normalize(trimmed)
+  if (!norm) return 'maybe'
+  if (norm.split(' ').length <= 10 && CLOSURE_RE.test(norm)) return 'no'
+  return 'maybe'
+}
+
+const BACKCHANNEL_SET = new Set([
+  'угу', 'ага', 'мм', 'ммм', 'мгм', 'да', 'да да', 'понятно', 'ясно', 'окей', 'ок', 'хорошо', 'ладно', 'круто', 'класс',
+  'uh huh', 'uhhuh', 'mhm', 'mm hmm', 'yeah', 'yep', 'right', 'okay', 'ok', 'got it', 'i see', 'sure'
+])
+
+const PAUSE_RE = /^(подожди|подождите|постой|секунду|секундочку|минутку|минуточку|пауза|на паузу|притормози|стой|погоди|wait|wait a second|wait a sec|hold on|pause|one second|one moment|hang on|just a second)$/
+const RESUME_RE = /^(продолжай|продолжи|продолжайте|давай дальше|дальше|читай дальше|говори дальше|договаривай|сними с паузы|continue|go on|keep going|resume|carry on)$/
+const THANKS_RE = /^(спасибо|спасибо большое|спасибо огромное|спасибо джарвис|благодарю|мерси|от души|thanks|thank you|thanks a lot|thank you very much|thank you jarvis)$/
+const FAREWELL_RE = /^(пока|до свидания|до встречи|спокойной ночи|доброй ночи|отбой|bye|goodbye|goodnight|good night|see you|see ya)$/
+const HARD_CLOSE_RE = /^(нет спасибо|спасибо нет|спасибо не надо|не надо|ничего не надо|ничего не нужно|больше ничего|всё спасибо|спасибо всё|на этом всё|пока всё|no thanks|nothing else|thats all|that is all|all done|im good|no need)$/
+const SOFT_CLOSE_RE = /^(понял|понятно|ясно|окей|ок|хорошо|ладно|отлично|супер|круто|класс|угу|ага|всё|достаточно|принято|готово|got it|understood|okay|ok|alright|cool|great|all good|sounds good|fine|nice)$/
+
+export function isBackchannel(text: string): boolean {
+  const n = normalize(text)
+  return Boolean(n) && BACKCHANNEL_SET.has(n)
+}
+
+export function isPauseCommand(text: string): boolean {
+  const n = normalize(text)
+  return Boolean(n) && PAUSE_RE.test(n)
+}
+
+export function isResumeCommand(text: string): boolean {
+  const n = normalize(text)
+  return Boolean(n) && RESUME_RE.test(n)
+}
+
+export function isBargeControlPhrase(text: string): boolean {
+  const n = normalize(text)
+  if (!n) return false
+  if (isStopCommand(n) || isPauseCommand(n)) return true
+  const words = n.split(' ').filter(Boolean)
+  if (words.length <= 2 && /^(пауз|подожд|погод|секунд|минуточ|притормоз|стоп|хватит|замолч|отмен|уэйт|вэйт|тише|wait|pause|stop|hold|cancel|quiet)/.test(words[0])) {
+    return true
+  }
+  return false
+}
+
+export function countMeaningfulBargeWords(text: string): number {
+  const n = normalize(text)
+  if (!n || isBackchannel(n)) return 0
+  return n.split(' ').filter((w) => w.length >= 2).length
+}
+
+export type FollowupIntent = 'resume' | 'stop' | 'thanks' | 'farewell' | 'silent-close' | 'command'
+
+export function classifyFollowupUtterance(
+  text: string,
+  expectReply: ExpectReply,
+  hasPausedSpeech: boolean
+): FollowupIntent {
+  const n = normalize(text)
+  if (!n) return 'silent-close'
+  if (hasPausedSpeech && isResumeCommand(n)) return 'resume'
+  if (isStopCommand(n)) return 'stop'
+  if (THANKS_RE.test(n)) return 'thanks'
+  if (FAREWELL_RE.test(n)) return 'farewell'
+  if (HARD_CLOSE_RE.test(n)) return 'silent-close'
+  if (expectReply !== 'yes' && SOFT_CLOSE_RE.test(n)) return 'silent-close'
+  return 'command'
+}
+
+export function isIgnoreReply(text: string): boolean {
+  return /^\[?\s*IGNORE\s*\]?$/i.test(text.trim())
 }
 
 export interface AckEligibility {
@@ -81,6 +172,7 @@ export interface FollowupContext {
   pendingConfirms: number
   hasControlPrompt: boolean
   followupSeconds: number
+  expectReply?: ExpectReply
 }
 
 export type PostSpeechAction = 'ask-listening' | 'thinking' | 'followup' | 'idle'
@@ -95,7 +187,8 @@ export function shouldOpenFollowup(ctx: FollowupContext): boolean {
     !ctx.hasPendingAsk &&
     ctx.pendingConfirms === 0 &&
     !ctx.hasControlPrompt &&
-    ctx.followupSeconds > 0
+    ctx.followupSeconds > 0 &&
+    ctx.expectReply !== 'no'
   )
 }
 

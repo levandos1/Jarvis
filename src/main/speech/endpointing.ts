@@ -15,6 +15,12 @@ export const WAKE_HIT_END_BASE_MS = 950
 export const WAKE_HIT_END_MAX_MS = 1250
 export const WAKE_HIT_END_SLOPE = 0.04
 
+export const BARGE_END_BASE_MS = 750
+export const BARGE_END_MAX_MS = 1050
+export const BARGE_END_SLOPE = 0.04
+export const BARGE_MIN_RMS = 0.015
+export const BARGE_MIN_SPEECH_MS = 320
+
 export const MIN_UTTERANCE_MS = 450
 export const QUIET_PEAK_MIN = 0.008
 export const QUIET_FLOOR = 0.003
@@ -25,9 +31,12 @@ export const COMMAND_CAP_MS = 70_000
 export const WAKE_CAP_MS = 12_000
 export const ECHO_GUARD_MS = 300
 
-export function computeEndMs(mode: SpeechMode, uttMs: number, wakeHit: boolean): number {
+export function computeEndMs(mode: SpeechMode, uttMs: number, wakeHit: boolean, bargeHit = false): number {
   if (mode === 'command') {
     return Math.min(COMMAND_END_MAX_MS, COMMAND_END_BASE_MS + uttMs * COMMAND_END_SLOPE)
+  }
+  if (bargeHit) {
+    return Math.min(BARGE_END_MAX_MS, BARGE_END_BASE_MS + uttMs * BARGE_END_SLOPE)
   }
   if (wakeHit) {
     return Math.min(WAKE_HIT_END_MAX_MS, WAKE_HIT_END_BASE_MS + uttMs * WAKE_HIT_END_SLOPE)
@@ -48,6 +57,7 @@ export interface EndpointerInput {
   detected: boolean
   mode: SpeechMode
   wakeHit: boolean
+  bargeHit?: boolean
   chunkMs: number
   uttDurationMs: number
 }
@@ -76,7 +86,7 @@ export class UtteranceEndpointer {
     const quiet = isQuietFrame(input.detected, input.rms, this.peak)
     this.quietRun = quiet ? this.quietRun + 1 : 0
     const uttMs = this.speechChunks * input.chunkMs
-    const endMs = computeEndMs(input.mode, uttMs, input.wakeHit)
+    const endMs = computeEndMs(input.mode, uttMs, input.wakeHit, !!input.bargeHit)
     const quietMs = this.quietRun * input.chunkMs
     const capMs = utteranceCapMs(input.mode, input.wakeHit)
     const shouldEnd = (quietMs >= endMs && uttMs > MIN_UTTERANCE_MS) || input.uttDurationMs > capMs

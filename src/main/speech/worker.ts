@@ -7,7 +7,11 @@
 //                       recognisers live there so their memory is freed when idle and decoding never stalls this loop.
 import { parentPort } from 'worker_threads'
 import { looseWakeGate } from '../../shared/textmatch'
+import type { BargeInMode } from '../../shared/types'
+import { countMeaningfulBargeWords, isBargeControlPhrase } from '../dialog'
 import {
+  BARGE_MIN_RMS,
+  BARGE_MIN_SPEECH_MS,
   COMMAND_CAP_MS,
   ECHO_GUARD_MS,
   UtteranceEndpointer,
@@ -25,6 +29,7 @@ interface InitMsg {
   wakeDir: string
   aliases: string[]
   wakeEnabled: boolean
+  bargeInMode?: BargeInMode
 }
 
 const SR = 16000
@@ -34,6 +39,7 @@ let vad: any = null
 let wakeRec: any = null
 let aliases: string[] = []
 let wakeEnabled = true
+let bargeInMode: BargeInMode = 'free'
 
 let mode: SpeechMode = 'wake'
 let modeTimer: NodeJS.Timeout | null = null
@@ -46,6 +52,9 @@ let utt: Float32Array[] = []
 let uttLen = 0
 let stream: any = null
 let wakeHit = false
+let bargeHit = false
+let bargeSpeechMs = 0
+let startedWhileSpeaking = false
 let isSpeaking = false
 let lastPartial = ''
 let ignoreUntil = 0
@@ -79,6 +88,7 @@ function init(m: InitMsg) {
   try {
     aliases = m.aliases
     wakeEnabled = m.wakeEnabled
+    if (m.bargeInMode) bargeInMode = m.bargeInMode
     vad = new sherpa.Vad(
       {
         sileroVad: { model: m.vad, threshold: 0.45, minSilenceDuration: VAD_MIN_SILENCE_SEC, minSpeechDuration: 0.2, windowSize: 512, maxSpeechDuration: 75 },
@@ -134,12 +144,27 @@ function startUtterance() {
   inSpeech = true
   endpointer.reset()
   wakeHit = false
+  bargeHit = false
+  bargeSpeechMs = 0
+  startedWhileSpeaking = isSpeaking
   lastPartial = ''
   utt = [...ring]
   uttLen = ringLen
   stream = wakeRec.createStream()
   for (const c of ring) stream.acceptWaveform({ sampleRate: SR, samples: c })
   send({ type: 'speech', on: true })
+}
+
+function checkBargeText(text: string) {
+  if (!isSpeaking || mode !== 'wake' || bargeInMode === 'off' || bargeHit) return
+  const hitWake = wakeEnabled && looseWakeGate(text, aliases)
+  const hitControl = bargeInMode === 'free' && isBargeControlPhrase(text)
+  const hitFree = bargeInMode === 'free' && bargeSpeechMs >= BARGE_MIN_SPEECH_MS && countMeaningfulBargeWords(text) >= 2
+  if (hitWake || hitControl || hitFree) {
+    bargeHit = true
+    if (hitWake) wakeHit = true
+    send({ type: 'bargeStart', text, isWake: hitWake, isControl: hitControl })
+  }
 }
 
 function feedWake(chunk: Float32Array) {
@@ -150,7 +175,9 @@ function feedWake(chunk: Float32Array) {
   if (text && text !== lastPartial) {
     lastPartial = text
     send({ type: 'partial', text })
-    if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(text, aliases)) {
+    if (isSpeaking && mode === 'wake') {
+      checkBargeText(text)
+    } else if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(text, aliases)) {
       wakeHit = true
       send({ type: 'wake', text })
     }
@@ -170,7 +197,9 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
       const flushed: string = wakeRec.getResult(stream).text || ''
       if (flushed) {
         lastPartial = flushed
-        if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(flushed, aliases)) {
+        if (isSpeaking && mode === 'wake') {
+          checkBargeText(flushed)
+        } else if (!wakeHit && wakeEnabled && !isSpeaking && looseWakeGate(flushed, aliases)) {
           wakeHit = true
           send({ type: 'wake', text: flushed })
         }
@@ -178,7 +207,12 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
     } catch {}
   }
   const gateHit = wakeHit
+  const wasBarge = (isSpeaking || startedWhileSpeaking) && mode === 'wake'
+  const didBargeHit = bargeHit
   const partial = lastPartial
+  bargeHit = false
+  bargeSpeechMs = 0
+  startedWhileSpeaking = false
   // Always prefer `utt` when available: it preserves the 500 ms PREROLL before Silero VAD tripped so CTC ASR never loses the first consonant ("Дж" -> "арвис").
   const raw = uttLen > SR * 0.2 ? concat(utt, uttLen) : (segment && segment.length > SR * 0.2 ? segment : concat(utt, uttLen))
   const uttLenAtEnd = raw.length
@@ -189,6 +223,14 @@ function endUtterance(segment?: Float32Array, reason = 'vad') {
   send({ type: 'speech', on: false, reason, ms: Math.round((uttLenAtEnd / SR) * 1000), peak: Number(endpointer.peak.toFixed(3)) })
 
   const commandMode = mode === 'command'
+  if (wasBarge && !commandMode) {
+    if (bargeInMode === 'off' || !didBargeHit) {
+      if (didBargeHit) send({ type: 'bargeCancel' })
+      return
+    }
+    send({ type: 'job', samples, commandMode: bargeInMode === 'free', gateHit, partial, bargeIn: true }, [samples.buffer])
+    return
+  }
   if (isSpeaking && !commandMode) return
   if (!commandMode && (!wakeEnabled || (!gateHit && samples.length > (WAKE_CAP_MS / 1000) * SR))) return
   if (!commandMode && Date.now() < ignoreUntil) return
@@ -257,15 +299,20 @@ function onAudio(samples: Float32Array) {
       pushRing(copy)
       if (detected) startUtterance()
     } else {
+      const frameRms = rms(copy)
+      if (isSpeaking && mode === 'wake' && bargeInMode !== 'off' && detected && frameRms >= BARGE_MIN_RMS) {
+        bargeSpeechMs += CHUNK_MS
+      }
       utt.push(copy)
       uttLen += copy.length
       feedWake(copy)
       // --- energy endpointing: the speaker is done when their level falls well below their own peak ---
       const ep = endpointer.step({
-        rms: rms(copy),
+        rms: frameRms,
         detected,
         mode,
         wakeHit,
+        bargeHit,
         chunkMs: CHUNK_MS,
         uttDurationMs: (uttLen / SR) * 1000
       })
@@ -301,6 +348,7 @@ parentPort!.on('message', (m: any) => {
     case 'config':
       if (m.aliases) aliases = m.aliases
       if (typeof m.wakeEnabled === 'boolean') wakeEnabled = m.wakeEnabled
+      if (m.bargeInMode) bargeInMode = m.bargeInMode
       break
     case 'speaking': {
       const wasSpeaking = isSpeaking
@@ -308,8 +356,8 @@ parentPort!.on('message', (m: any) => {
       if (!m.on) {
         ignoreUntil = Date.now() + 250
         // Discard any speech buffer captured from Jarvis's own voice during a normal response (mode === 'wake')
-        // before follow-up listening opens; never discard during 'command' mode (ack / jarvis_ask barge-in).
-        if (wasSpeaking && mode === 'wake') {
+        // before follow-up listening opens; never discard during 'command' mode or an active barge-in.
+        if (wasSpeaking && mode === 'wake' && !bargeHit) {
           discardEchoUtterance()
           echoMuteUntil = Date.now() + ECHO_GUARD_MS
         }

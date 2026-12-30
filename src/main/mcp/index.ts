@@ -4,7 +4,7 @@ import { mkdirSync } from 'fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { z } from 'zod'
-import type { HighlightTarget, Routine, Settings } from '../../shared/types'
+import type { ExpectReply, HighlightTarget, Routine, Settings } from '../../shared/types'
 import type { MemoryStore, RoutineStore } from '../store'
 import type { WinBridge } from '../win'
 import { Computer } from '../computer'
@@ -22,7 +22,7 @@ export interface Hub {
   tmpDir: string
   memory: MemoryStore
   routines: RoutineStore
-  say(text: string, highlights?: HighlightTarget[]): Promise<void>
+  say(text: string, highlights?: HighlightTarget[], opts?: { silent?: boolean; expectReply?: ExpectReply }): Promise<void>
   highlight(targets: HighlightTarget[], ttlMs?: number): void
   clearHighlight(): void
   ask(question: string, options?: string[], timeoutSec?: number): Promise<string>

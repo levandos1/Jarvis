@@ -131,6 +131,7 @@ interface Job {
   commandMode: boolean
   gateHit: boolean
   partial: string
+  bargeIn?: boolean
   aliases: string[]
   sensitivity: number
   language: string
@@ -155,16 +156,18 @@ function runJob(m: Job) {
     let lang = ''
     let command = ''
 
+    let viaWake = !m.commandMode
     if (m.commandMode) {
       // waiting for a command: transcribe everything, no wake word needed
-      emit({ type: 'busy', on: true })
+      if (!m.bargeIn) emit({ type: 'busy', on: true })
       const tr = transcribe(x, m.language)
       raw = tr.text
       lang = tr.lang
       if (!raw) return
       const r = stripWake(raw, m.aliases, m.sensitivity, relaxed)
       command = r.hit ? r.command : raw
-      if (isCommandNoise(command)) return
+      if (m.bargeIn && r.hit) viaWake = true
+      if (!r.hit && isCommandNoise(command)) return
     } else {
       // Stage 1: Russian recogniser on every short utterance — finds the wake word even if the cheap gate misheard it.
       let verified = false
@@ -185,7 +188,7 @@ function runJob(m: Job) {
           if (!r.hit && !gLoose?.hit && !gateHeard) {
             if (m.language === 'ru' || mostlyRussian(g)) {
               // Speech without the wake word: report wakeRejected whenever the gate fired so UI & logs always know why.
-              if (m.gateHit) emit({ type: 'wakeRejected', text: g || m.partial || '(empty)' })
+              if (m.gateHit) emit({ type: 'wakeRejected', text: g || m.partial || '(empty)', bargeIn: !!m.bargeIn })
               return
             }
           } else {
@@ -201,7 +204,7 @@ function runJob(m: Job) {
       // Stage 2: not Russian → English (or unclear). Whisper only if the gate thinks it heard the wake word.
       if (!verified) {
         if (m.language === 'ru') {
-          if (m.gateHit) emit({ type: 'wakeRejected', text: gigaLatin || m.partial || '(empty)' })
+          if (m.gateHit) emit({ type: 'wakeRejected', text: gigaLatin || m.partial || '(empty)', bargeIn: !!m.bargeIn })
           return
         }
         // run the (heavier) English recogniser only when something resembling the name was heard by either model
@@ -213,15 +216,15 @@ function runJob(m: Job) {
         lang = w.lang === 'ru' ? 'ru' : 'en'
         const r = stripWake(raw, m.aliases, m.sensitivity, relaxed)
         if (!r.hit) {
-          emit({ type: 'wakeRejected', text: raw })
+          emit({ type: 'wakeRejected', text: raw, bargeIn: !!m.bargeIn })
           return
         }
         command = r.command
       }
-      if (!m.gateHit) emit({ type: 'wake', text: raw })
+      if (!m.gateHit && !m.bargeIn) emit({ type: 'wake', text: raw })
     }
     produced = true
-    emit({ type: 'transcript', text: command.trim(), raw, ms: Date.now() - t0, viaWake: !m.commandMode, lang })
+    emit({ type: 'transcript', text: command.trim(), raw, ms: Date.now() - t0, viaWake, lang, bargeIn: !!m.bargeIn })
   } catch (e: any) {
     emit({ type: 'error', error: String(e?.stack || e), soft: true })
   } finally {

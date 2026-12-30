@@ -128,15 +128,164 @@ function stopMic() {
 }
 
 // ------------------------------------------------------------------ playback
+interface PlayingTrack {
+  src: AudioBufferSourceNode
+  id: string
+  buf: AudioBuffer
+  fx: boolean
+  volume: number
+  startedAt: number
+  baseOffset: number
+}
+interface PausedTrack {
+  id: string
+  buf: AudioBuffer
+  fx: boolean
+  volume: number
+  offset: number
+}
+
 let outCtx: AudioContext | null = null
-let current: { src: AudioBufferSourceNode; id: string } | null = null
+let current: PlayingTrack | null = null
+let pausedAudio: PausedTrack | null = null
 let analyser: AnalyserNode | null = null
 let dryGain: GainNode | null = null
 let fxInput: AudioNode | null = null
 let fxGain: GainNode | null = null
+let duckGain: GainNode | null = null
+let outBus: GainNode | null = null
+let earconGain: GainNode | null = null
 let levelTimer: number | null = null
 let stopEpoch = 0
 const cancelledIds = new Set<string>()
+
+// WebRTC AEC3 loopback so Chromium's echo canceller receives the exact AudioContext playback reference
+let aecActive = false
+let aecDest: MediaStreamAudioDestinationNode | null = null
+let aecPc1: RTCPeerConnection | null = null
+let aecPc2: RTCPeerConnection | null = null
+let aecAudioEl: HTMLAudioElement | null = null
+let aecGen = 0
+let aecConnectTimer: number | null = null
+
+function connectDirectOut() {
+  if (!outBus || !outCtx) return
+  try {
+    outBus.disconnect()
+  } catch {}
+  outBus.connect(outCtx.destination)
+}
+
+function teardownAecLoopback(reconnectDirect = true) {
+  aecGen++
+  if (aecConnectTimer !== null) {
+    clearTimeout(aecConnectTimer)
+    aecConnectTimer = null
+  }
+  aecActive = false
+  if (reconnectDirect) connectDirectOut()
+  try {
+    aecPc1?.close()
+  } catch {}
+  try {
+    aecPc2?.close()
+  } catch {}
+  if (aecAudioEl) {
+    try {
+      aecAudioEl.pause()
+      aecAudioEl.srcObject = null
+      aecAudioEl.remove()
+    } catch {}
+  }
+  aecPc1 = null
+  aecPc2 = null
+  aecAudioEl = null
+  aecDest = null
+}
+
+async function setupAecLoopback() {
+  if (!outCtx || !outBus) return
+  if (settings?.aecLoopback === false) {
+    teardownAecLoopback(true)
+    api.send(IPC.micLog, 'AEC3 loopback disabled (direct AudioContext output)')
+    return
+  }
+  if (aecActive) return
+  teardownAecLoopback(true)
+  const gen = ++aecGen
+  if (typeof RTCPeerConnection === 'undefined' || !outCtx.createMediaStreamDestination) {
+    api.send(IPC.micLog, 'AEC3 loopback unavailable, using direct output')
+    return
+  }
+  try {
+    const dest = outCtx.createMediaStreamDestination()
+    const pc1 = new RTCPeerConnection()
+    const pc2 = new RTCPeerConnection()
+    const el = document.createElement('audio')
+    el.autoplay = true
+    el.style.display = 'none'
+    document.body.appendChild(el)
+
+    aecDest = dest
+    aecPc1 = pc1
+    aecPc2 = pc2
+    aecAudioEl = el
+
+    const fallback = (reason: string) => {
+      if (gen !== aecGen) return
+      api.send(IPC.micLog, `AEC3 loopback fallback to direct output: ${reason}`)
+      teardownAecLoopback(true)
+    }
+
+    pc1.onicecandidate = (e) => {
+      if (e.candidate) void pc2.addIceCandidate(e.candidate).catch(() => {})
+    }
+    pc2.onicecandidate = (e) => {
+      if (e.candidate) void pc1.addIceCandidate(e.candidate).catch(() => {})
+    }
+    pc2.ontrack = (e) => {
+      if (gen !== aecGen) return
+      el.srcObject = e.streams[0] ?? new MediaStream([e.track])
+      void el.play().catch(() => fallback('audio.play() rejected'))
+    }
+    const onState = () => {
+      if (gen !== aecGen) return
+      if (pc2.connectionState === 'connected') {
+        if (aecConnectTimer !== null) {
+          clearTimeout(aecConnectTimer)
+          aecConnectTimer = null
+        }
+        try {
+          outBus?.disconnect()
+        } catch {}
+        outBus?.connect(dest)
+        aecActive = true
+        api.send(IPC.micLog, 'AEC3 loopback active')
+      } else if (pc2.connectionState === 'failed' || pc2.connectionState === 'disconnected' || pc2.connectionState === 'closed') {
+        fallback(`pc2 state=${pc2.connectionState}`)
+      }
+    }
+    pc2.onconnectionstatechange = onState
+
+    for (const track of dest.stream.getTracks()) pc1.addTrack(track, dest.stream)
+    const offer = await pc1.createOffer({ offerToReceiveAudio: true })
+    if (gen !== aecGen) return
+    await pc1.setLocalDescription(offer)
+    await pc2.setRemoteDescription(offer)
+    const answer = await pc2.createAnswer()
+    if (gen !== aecGen) return
+    await pc2.setLocalDescription(answer)
+    await pc1.setRemoteDescription(answer)
+
+    aecConnectTimer = window.setTimeout(() => {
+      if (gen === aecGen && !aecActive) fallback('connect timeout (1500ms)')
+    }, 1500)
+  } catch (e: any) {
+    if (gen !== aecGen) return
+    api.send(IPC.micLog, `AEC3 loopback error: ${e?.message || e}`)
+    teardownAecLoopback(true)
+  }
+}
 
 function buildFxChain(ctx: AudioContext, dest: AudioNode): { input: AudioNode; gain: GainNode } {
   const gain = ctx.createGain()
@@ -174,16 +323,70 @@ function buildFxChain(ctx: AudioContext, dest: AudioNode): { input: AudioNode; g
 function ensureOut() {
   if (!outCtx) {
     outCtx = new AudioContext()
+    outBus = outCtx.createGain()
+    outBus.connect(outCtx.destination)
+    earconGain = outCtx.createGain()
+    earconGain.connect(outBus)
     analyser = outCtx.createAnalyser()
     analyser.fftSize = 512
-    analyser.connect(outCtx.destination)
+    analyser.connect(outBus)
+    duckGain = outCtx.createGain()
+    duckGain.gain.value = 1
+    duckGain.connect(analyser)
     dryGain = outCtx.createGain()
-    dryGain.connect(analyser)
-    const fx = buildFxChain(outCtx, analyser)
+    dryGain.connect(duckGain)
+    const fx = buildFxChain(outCtx, duckGain)
     fxInput = fx.input
     fxGain = fx.gain
+    void setupAecLoopback()
   }
   return outCtx
+}
+
+function setDuck(gain: number) {
+  if (!outCtx || !duckGain) return
+  const target = Math.max(0, Math.min(1, gain))
+  duckGain.gain.cancelScheduledValues(outCtx.currentTime)
+  duckGain.gain.setTargetAtTime(target, outCtx.currentTime, 0.025)
+}
+
+function clearPaused(emitEnded = false) {
+  if (!pausedAudio) return
+  const p = pausedAudio
+  pausedAudio = null
+  if (emitEnded) api.send(IPC.ttsEnded, p.id)
+}
+
+function startTrack(ctx: AudioContext, id: string, buf: AudioBuffer, fx: boolean, volume: number, offset = 0) {
+  if (current) {
+    current.src.onended = null
+    try {
+      current.src.stop()
+      current.src.disconnect()
+    } catch {}
+    current = null
+  }
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  if (fx) {
+    fxGain!.gain.value = volume
+    src.connect(fxInput!)
+  } else {
+    dryGain!.gain.value = volume
+    src.connect(dryGain!)
+  }
+  const clamped = Math.max(0, Math.min(buf.duration, offset))
+  current = { src, id, buf, fx, volume, startedAt: ctx.currentTime, baseOffset: clamped }
+  src.onended = () => {
+    try {
+      src.disconnect()
+    } catch {}
+    if (current?.id === id) current = null
+    if (!current) stopLevels()
+    api.send(IPC.ttsEnded, id)
+  }
+  startLevels()
+  src.start(0, clamped)
 }
 
 function startLevels() {
@@ -219,31 +422,9 @@ async function play(req: { id: string; wav: Uint8Array; fx: boolean; volume: num
       api.send(IPC.ttsEnded, req.id)
       return
     }
-    if (current) {
-      try {
-        current.src.stop()
-      } catch {}
-    }
-    const src = ctx.createBufferSource()
-    src.buffer = buf
-    if (req.fx) {
-      fxGain!.gain.value = req.volume
-      src.connect(fxInput!)
-    } else {
-      dryGain!.gain.value = req.volume
-      src.connect(dryGain!)
-    }
-    current = { src, id: req.id }
-    src.onended = () => {
-      try {
-        src.disconnect()
-      } catch {}
-      if (current?.id === req.id) current = null
-      if (!current) stopLevels()
-      api.send(IPC.ttsEnded, req.id)
-    }
-    startLevels()
-    src.start()
+    clearPaused(false)
+    setDuck(1)
+    startTrack(ctx, req.id, buf, req.fx, req.volume, 0)
   } catch (e) {
     console.error('playback failed', e)
     api.send(IPC.ttsEnded, req.id)
@@ -264,7 +445,7 @@ async function earcon(kind = 'wake') {
   g.gain.setValueAtTime(0.0001, t)
   g.gain.exponentialRampToValueAtTime(0.16, t + 0.02)
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2)
-  o.connect(g).connect(ctx.destination)
+  o.connect(g).connect(earconGain ?? ctx.destination)
   o.onended = () => {
     try {
       o.disconnect()
@@ -277,12 +458,45 @@ async function earcon(kind = 'wake') {
 
 async function main() {
   settings = await api.invoke(IPC.settingsGet)
+  let currentAec = settings?.aecLoopback !== false
   api.on(IPC.settingsChanged, (s: Settings) => {
     const changed = s.micDeviceId !== currentMic
+    const aecChanged = (s.aecLoopback !== false) !== currentAec
+    currentAec = s.aecLoopback !== false
     settings = s
     if (changed) void startMic()
+    if (aecChanged && outCtx) void setupAecLoopback()
   })
   api.on(IPC.ttsPlay, (req: any) => void play(req))
+  api.on(IPC.ttsDuck, (gain: number) => setDuck(typeof gain === 'number' ? gain : 1))
+  api.on(IPC.ttsPause, () => {
+    if (!current || !outCtx) return
+    const elapsed = Math.max(0, outCtx.currentTime - current.startedAt)
+    const offset = Math.min(current.buf.duration, current.baseOffset + elapsed)
+    pausedAudio = { id: current.id, buf: current.buf, fx: current.fx, volume: current.volume, offset }
+    const src = current.src
+    src.onended = null
+    current = null
+    try {
+      src.stop()
+      src.disconnect()
+    } catch {}
+    stopLevels()
+  })
+  api.on(IPC.ttsResume, (resumeId?: string) => {
+    if (!pausedAudio || !outCtx) {
+      if (resumeId) api.send(IPC.ttsEnded, resumeId)
+      return
+    }
+    const p = pausedAudio
+    pausedAudio = null
+    setDuck(1)
+    const id = resumeId || p.id
+    const rewind = Math.max(0, p.offset - 0.15)
+    void (outCtx.state === 'suspended' ? outCtx.resume() : Promise.resolve()).then(() => {
+      startTrack(outCtx!, id, p.buf, p.fx, p.volume, rewind)
+    })
+  })
   api.on(IPC.ttsStop, (id?: string) => {
     if (id) {
       if (current?.id === id) {
@@ -297,6 +511,8 @@ async function main() {
     }
     stopEpoch++
     cancelledIds.clear()
+    clearPaused(true)
+    setDuck(1)
     try {
       current?.src.stop()
     } catch {}

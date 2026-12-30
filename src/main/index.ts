@@ -312,7 +312,7 @@ function applySettings(patch: Partial<Settings>) {
   const next = assistant.settingsStore.set(patch)
   broadcastSettings(next)
   const reloadAsr = (patch.sttModel !== undefined && patch.sttModel !== before.sttModel) || (patch.sttLanguage !== undefined && patch.sttLanguage !== before.sttLanguage)
-  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch) {
+  if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch || 'bargeInMode' in patch) {
     assistant.speech.updateConfig({ reloadAsr })
     if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
   }
@@ -689,6 +689,9 @@ function wireAssistantEvents() {
   // the HUD window also hosts the microphone and speech playback (one renderer process less)
   assistant.on('play', (req) => hudWin?.webContents.send(IPC.ttsPlay, req))
   assistant.on('stopPlayback', (id?: string) => hudWin?.webContents.send(IPC.ttsStop, id))
+  assistant.on('duckPlayback', (gain: number) => hudWin?.webContents.send(IPC.ttsDuck, gain))
+  assistant.on('pausePlayback', () => hudWin?.webContents.send(IPC.ttsPause))
+  assistant.on('resumePlayback', (id: string) => hudWin?.webContents.send(IPC.ttsResume, id))
   assistant.on('wake', () => hudWin?.webContents.send(IPC.audioEarcon, 'wake'))
   assistant.on('earcon', (kind: string) => hudWin?.webContents.send(IPC.audioEarcon, kind))
 }

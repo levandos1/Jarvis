@@ -13,12 +13,13 @@ export function registerVoiceTools(s: McpServer, ctx: ToolContext) {
       inputSchema: {
         text: z.string().describe("what to say in the user's language (short for routine replies, or the complete text in one call for stories/explanations; for Russian, write all numbers, negative numbers, percentages, dates, and times in inflected Russian words, never digits)"),
         highlight: z.array(targetSchema).optional(),
-        wait: z.boolean().optional().describe('block until the line has been spoken (default false: keep working while speaking)')
+        wait: z.boolean().optional().describe('block until the line has been spoken (default false: keep working while speaking)'),
+        expect_reply: z.enum(['yes', 'maybe', 'no']).optional().describe('whether a spoken follow-up is expected: "yes" (question/offer/active chat), "maybe" (informative reply/story), "no" (completed command/thanks/goodbye)')
       }
     },
-    async ({ text: t, highlight, wait }) => {
+    async ({ text: t, highlight, wait, expect_reply }) => {
       const targets = highlight?.length ? await ctx.resolveTargets(highlight) : []
-      const speaking = h.say(t, targets)
+      const speaking = h.say(t, targets, { expectReply: expect_reply })
       if (wait) await Promise.race([speaking, new Promise((r) => setTimeout(r, 45000))])
       return text(wait ? 'spoken' : 'queued')
     }
