@@ -13,12 +13,13 @@ param(
   [switch]$AllowPythonDownload,
   [switch]$NoPythonDownload,
   [switch]$SkipPiper,
-  [switch]$SkipWarmup
+  [switch]$SkipWarmup,
+  [switch]$SkipModelCheck
 )
 $ErrorActionPreference = 'Stop'
 
-# Ensure TLS 1.2 + 1.3 in Windows PowerShell 5.1
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072
+# Ensure TLS 1.2 + 1.3 in Windows PowerShell 5.1 (12288 = Tls13)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
 
 # Inherit Windows system proxy if env vars are not already set
 if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
@@ -42,7 +43,7 @@ function Emit-Stage([int]$Pct, [string]$Text) {
 
 $F5Url = 'https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN/resolve/main/F5TTS_v1_Base_v2/model_last_inference.safetensors'
 $F5Sha256 = 'F11E788C8D2D86B8D6E3E2E7A12C583932D2494B015B544793C1924360B474D3'
-$UvZipUrl = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
+$UvZipUrl = 'https://github.com/astral-sh/uv/releases/download/0.6.14/uv-x86_64-pc-windows-msvc.zip'
 
 $src = $PSScriptRoot
 
@@ -146,12 +147,17 @@ New-Item -ItemType Directory -Force -Path $ckptDir | Out-Null
 
 $needDownload = $true
 if (Test-Path -LiteralPath $ckptPath -PathType Leaf) {
-  $existingHash = (Get-FileHash -LiteralPath $ckptPath -Algorithm SHA256).Hash.ToUpperInvariant()
-  if ($existingHash -eq $F5Sha256) {
-    Write-Host "F5 checkpoint already present and verified: $ckptPath"
+  if ($SkipModelCheck) {
+    Write-Host "F5 checkpoint pre-verified by caller: $ckptPath"
     $needDownload = $false
   } else {
-    Write-Warning "Existing F5 checkpoint hash mismatch ($existingHash); re-downloading."
+    $existingHash = (Get-FileHash -LiteralPath $ckptPath -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($existingHash -eq $F5Sha256) {
+      Write-Host "F5 checkpoint already present and verified: $ckptPath"
+      $needDownload = $false
+    } else {
+      Write-Warning "Existing F5 checkpoint hash mismatch ($existingHash); re-downloading."
+    }
   }
 }
 
@@ -377,7 +383,7 @@ if (-not $hasTorch) {
     Emit-Stage 55 "Installing PyTorch ($channel)..."
     Invoke-Uv (@('pip', 'install', '--python', $py) + $torchPkgs + @('--index-url', $indexUrl)) 'PyTorch install' 55 "Загрузка PyTorch ($channel)"
   }
-  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)"
+  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null
   if ($LASTEXITCODE -ne 0 -or $out.Count -lt 2) { throw "Failed to verify installed PyTorch" }
   $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")
   if (Test-Path -LiteralPath $wheelDir) {
@@ -442,7 +448,7 @@ if (-not $SkipWarmup) {
 Emit-Stage 97 'Verifying F5 runtime...'
 $markerPath = Join-Path $dst '.f5-installed.json'
 $markerTmp = "$markerPath.tmp"
-& $py -c "import datetime, json, pathlib, platform, sys, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; data={'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version(),'installedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}; pathlib.Path(sys.argv[1]).write_text(json.dumps(data), encoding='utf-8'); print(json.dumps(data))" $markerTmp
+& $py -c "import datetime, json, pathlib, platform, sys, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; data={'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version(),'installedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}; pathlib.Path(sys.argv[1]).write_text(json.dumps(data), encoding='utf-8'); print(json.dumps(data))" $markerTmp 2>$null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $markerTmp -PathType Leaf) -or (Get-Item -LiteralPath $markerTmp).Length -eq 0) {
   Remove-Item -LiteralPath $markerTmp -Force -ErrorAction SilentlyContinue
   throw "F5 runtime verification failed"
@@ -455,4 +461,4 @@ if (-not $Dev -and $env:UV_CACHE_DIR -and (Test-Path -LiteralPath $env:UV_CACHE_
 }
 
 Emit-Stage 100 'Ready'
-Write-Host "Done! Restart Jarvis and select F5 (xtts:jarvis) or Piper (ru_RU-jarvis-medium) in Settings > Voice."
+Write-Host "Done! Restart Jarvis and select F5 (f5:jarvis) or Piper (ru_RU-jarvis-medium) in Settings > Voice."

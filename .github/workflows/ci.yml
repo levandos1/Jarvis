@@ -20,10 +20,30 @@ jobs:
       - name: Local build tools
         shell: powershell
         run: |
-          if (Test-Path 'E:\Jarvis-dev\.dotnet\dotnet.exe') {
-            'E:\Jarvis-dev\.dotnet' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          } elseif (Test-Path 'E:\Jarvis\.dotnet\dotnet.exe') {
-            'E:\Jarvis\.dotnet' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $hasSdk = {
+            param([string]$exe)
+            if (-not (Test-Path -LiteralPath $exe)) { return $false }
+            $sdks = & $exe --list-sdks 2>$null
+            return ($LASTEXITCODE -eq 0 -and [bool]($sdks | Where-Object { $_.Trim() }))
+          }
+          $onPath = Get-Command dotnet -ErrorAction SilentlyContinue
+          if (-not ($onPath -and (& $hasSdk $onPath.Source))) {
+            $candidates = @(
+              (Join-Path $env:GITHUB_WORKSPACE '.dotnet'),
+              $env:DOTNET_ROOT,
+              'E:\Jarvis-dev\.dotnet',
+              'E:\Jarvis\.dotnet'
+            ) | Where-Object { $_ }
+            $found = $null
+            foreach ($dir in $candidates) {
+              if (& $hasSdk (Join-Path $dir 'dotnet.exe')) {
+                $found = $dir
+                break
+              }
+            }
+            if (-not $found) { throw 'dotnet SDK is required' }
+            $found | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "DOTNET_ROOT=$found" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
           node --version
           if ($LASTEXITCODE -ne 0) { throw 'Node.js is required on the runner' }
@@ -31,4 +51,13 @@ jobs:
       - run: npm run native
       - run: npm run typecheck
       - run: npm test
+      - name: Python voice tests (if venv present)
+        shell: powershell
+        run: |
+          $py = Join-Path $env:GITHUB_WORKSPACE 'voice\.venv\Scripts\python.exe'
+          if (Test-Path -LiteralPath $py) {
+            & $py -m unittest discover -s tests -p "test_*.py" -v
+          } else {
+            Write-Host 'Skipping Python voice tests (voice\.venv not present on runner)'
+          }
       - run: npm run build

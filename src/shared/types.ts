@@ -1,6 +1,8 @@
 export type Lang = 'ru' | 'en'
 export type AssistantState = 'idle' | 'wake' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
 export type OrbStyle = 'holo' | 'radar'
+export type BargeInMode = 'off' | 'wake' | 'free'
+export type ExpectReply = 'yes' | 'maybe' | 'no'
 
 export interface Settings {
   apiKey: string
@@ -36,6 +38,9 @@ export interface Settings {
   hudY: number
   cwd: string
   followupSeconds: number
+  bargeInMode: BargeInMode
+  aecLoopback: boolean
+  smartTurnEnabled: boolean
   autoNewThreadMinutes: number
   /** unload the agent server after this many idle minutes (0 = keep it running) */
   agentIdleMinutes: number
@@ -49,6 +54,7 @@ export interface Settings {
   /** MCP connectors (Gmail, Calendar, GitHub, Notion, …): extra tools for the agent */
   connectors: ConnectorConfig[]
   cloneIdleMinutes: number
+  vramGuard: boolean
   sttV2: boolean
   wakeAck: 'always' | 'wake-only' | 'off'
   customSystemPrompt: string
@@ -87,6 +93,9 @@ export const DEFAULT_SETTINGS: Settings = {
   hudY: 100,
   cwd: '',
   followupSeconds: 7,
+  bargeInMode: 'free',
+  aecLoopback: true,
+  smartTurnEnabled: true,
   autoNewThreadMinutes: 45,
   agentIdleMinutes: 10,
   freeBlocked: {},
@@ -96,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customProvider: { enabled: false, name: 'Custom', baseURL: '', apiKey: '', models: '' },
   connectors: [],
   cloneIdleMinutes: 10,
+  vramGuard: true,
   sttV2: false,
   wakeAck: 'always',
   customSystemPrompt: '',
@@ -316,6 +326,7 @@ export interface AppStatus {
   turnStartedAt?: number
   controlling?: boolean
   clone?: 'off' | 'starting' | 'ready' | 'error'
+  voiceVramPaused?: boolean
 }
 
 export const IPC = {
@@ -346,6 +357,9 @@ export const IPC = {
   transcript: 'stt:transcript',
   ttsPlay: 'tts:play',
   ttsStop: 'tts:stop',
+  ttsDuck: 'tts:duck',
+  ttsPause: 'tts:pause',
+  ttsResume: 'tts:resume',
   ttsEnded: 'tts:ended',
   ttsLevel: 'tts:level',
   routines: 'routines:list',
@@ -363,6 +377,42 @@ export const IPC = {
   toggleListen: 'listen:toggle',
   window: 'window:action',
   openPath: 'shell:openPath',
-  captureForUi: 'ui:capture',
-  subtitle: 'hud:subtitle'
+  subtitle: 'hud:subtitle',
+  statusGet: 'status:get',
+  pythonCheck: 'python:check',
+  storageInfo: 'storage:info',
+  storagePick: 'storage:pick',
+  storageMove: 'storage:move',
+  appOpenLogs: 'app:openLogs',
+  appOpenUrl: 'app:openUrl',
+  appInfo: 'app:info',
+  updateState: 'update:state',
+  updateClose: 'update:close',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateInstall: 'update:install',
+  agentWake: 'agent:wake',
+  connectorsStatus: 'connectors:status',
+  connectorsAuth: 'connectors:auth',
+  connectorsReconnect: 'connectors:reconnect',
+  providersList: 'providers:list',
+  providersConnect: 'providers:connect',
+  providersDisconnect: 'providers:disconnect',
+  voiceExtra: 'voice:extra',
+  voicePreview: 'voice:preview',
+  voiceReload: 'voice:reload',
+  ocrLangs: 'ocr:langs',
+  micLog: 'mic:log',
+  assetsChanged: 'assets:changed',
+  pythonChanged: 'python:changed',
+  storageProgress: 'storage:progress',
+  updateChanged: 'update:changed',
+  audioEarcon: 'audio:earcon',
+  overlayControl: 'overlay:control'
 } as const
+
+export interface JarvisApi {
+  invoke: (channel: string, ...args: any[]) => Promise<any>
+  send: (channel: string, ...args: any[]) => void
+  on: (channel: string, cb: (...args: any[]) => void) => () => void
+}

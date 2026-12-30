@@ -8,6 +8,10 @@ test('volume phrases', () => {
   assert.equal(matchFast('volume up')?.action, 'up')
   assert.deepEqual(matchFast('громкость 40')?.level, 40)
   assert.equal(matchFast('set volume to thirty')?.level, 30)
+  assert.equal(matchFast('громкость двадцать пять')?.level, 25)
+  assert.equal(matchFast('set volume to forty five')?.level, 45)
+  assert.equal(matchFast('set volume to one hundred')?.level, 100)
+  assert.equal(matchFast('set volume to constructor'), null)
   assert.equal(matchFast('выключи звук')?.action, 'mute')
 })
 test('media and desktop', () => {
@@ -15,6 +19,14 @@ test('media and desktop', () => {
   assert.equal(matchFast('следующий трек')?.action, 'next')
   assert.equal(matchFast('show desktop')?.action, 'show_desktop')
   assert.equal(matchFast('сверни все окна')?.kind, 'desktop')
+})
+test('voice engine reload and unload', () => {
+  assert.deepEqual(matchFast('Джарвис, верни голос обратно')?.action, 'reload')
+  assert.equal(matchFast('загрузи голос')?.kind, 'voice')
+  assert.equal(matchFast('reload voice')?.action, 'reload')
+  assert.equal(matchFast('выгрузи голос')?.action, 'unload')
+  assert.equal(matchFast('освободи видеопамять')?.kind, 'voice')
+  assert.equal(matchFast('unload voice')?.action, 'unload')
 })
 test('does not hijack real requests', () => {
   assert.equal(matchFast('включи музыку Daft Punk'), null)

@@ -59,21 +59,31 @@ function themeVars(theme: DiagramTheme) {
 }
 
 /** Renders Mermaid source to a PNG at `out` (2× pixel density); throws with Mermaid's own message on syntax errors. */
+let diagramSeq = 0
+const withTimeout = <T>(p: Promise<T>, ms: number, label: string): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e))
+    )
+  })
+
 export async function renderMermaid(code: string, out: string, o: { theme?: DiagramTheme; width?: number; transparent?: boolean } = {}): Promise<{ path: string; w: number; h: number }> {
   const { bg, vars } = themeVars(o.theme ?? 'light')
   const width = Math.max(400, Math.min(2000, o.width ?? 1200))
   const dir = join(tmpdir(), 'jarvis-diagram')
   mkdirSync(dir, { recursive: true })
-  const html = join(dir, `d-${Date.now()}.html`)
+  const html = join(dir, `d-${Date.now()}-${++diagramSeq}.html`)
   writeFileSync(
     html,
     `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:${o.transparent ? 'transparent' : bg}}#c{display:inline-block;padding:24px}#c svg{max-width:none!important;height:auto}</style>
      <script src="${pathToFileURL(mermaidJs()).href}"></script></head><body><div id="c"></div></body></html>`
   )
-  const win = new BrowserWindow({ show: false, width, height: 800, useContentSize: true, transparent: !!o.transparent, webPreferences: { offscreen: true, sandbox: false, contextIsolation: true } })
+  const win = new BrowserWindow({ show: false, width, height: 800, useContentSize: true, transparent: !!o.transparent, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true } })
   try {
-    await win.loadFile(html)
-    const r = await win.webContents.executeJavaScript(`(async () => {
+    await withTimeout(win.loadFile(html), 15_000, 'diagram load')
+    const r = await withTimeout(win.webContents.executeJavaScript(`(async () => {
       try {
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'base', themeVariables: ${JSON.stringify(vars)}, flowchart: { htmlLabels: true, curve: 'basis' }, xyChart: { width: ${Math.min(820, width - 48)}, height: ${Math.round(Math.min(820, width - 48) * 0.58)}, titleFontSize: 20, xAxis: { labelFontSize: 15 }, yAxis: { labelFontSize: 15 } }, pie: { textPosition: 0.72 } })
         const { svg } = await mermaid.render('d' + Date.now(), ${JSON.stringify(code)})
@@ -87,16 +97,18 @@ export async function renderMermaid(code: string, out: string, o: { theme?: Diag
         const b = c.getBoundingClientRect()
         return { ok: true, w: Math.ceil(b.width), h: Math.ceil(b.height) }
       } catch (e) { return { ok: false, error: String(e && e.message || e) } }
-    })()`)
+    })()`), 20_000, 'diagram render')
     if (!r.ok) throw new Error('diagram syntax error: ' + String(r.error).slice(0, 400))
-    win.setContentSize(Math.max(r.w, 50), Math.max(r.h, 50))
+    const cw = Math.min(2048, Math.max(r.w, 50))
+    const ch = Math.min(2048, Math.max(r.h, 50))
+    win.setContentSize(cw, ch)
     win.webContents.setZoomFactor(1)
     await new Promise((res) => setTimeout(res, 150))
     // render again at 2× for crisp text in documents and on projectors
-    win.setContentSize(r.w * 2, r.h * 2)
+    win.setContentSize(cw * 2, ch * 2)
     win.webContents.setZoomFactor(2)
     await new Promise((res) => setTimeout(res, 350))
-    const img = await win.webContents.capturePage({ x: 0, y: 0, width: r.w * 2, height: r.h * 2 })
+    const img = await withTimeout(win.webContents.capturePage({ x: 0, y: 0, width: cw * 2, height: ch * 2 }), 15_000, 'diagram capture')
     mkdirSync(join(out, '..'), { recursive: true })
     writeFileSync(out, img.toPNG())
     const sz = img.getSize()

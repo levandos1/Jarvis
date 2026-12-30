@@ -55,6 +55,15 @@ namespace JarvisNative
         // latest tree of each window: element_index -> element
         static readonly Dictionary<long, List<Indexed>> trees = new Dictionary<long, List<Indexed>>();
 
+        public static void PruneDead()
+        {
+            lock (trees)
+            {
+                var dead = trees.Keys.Where(k => !Win32.IsWindow((IntPtr)k)).ToList();
+                foreach (var k in dead) trees.Remove(k);
+            }
+        }
+
         static CacheRequest TreeCache()
         {
             var c = new CacheRequest { TreeScope = TreeScope.Element | TreeScope.Children, AutomationElementMode = AutomationElementMode.Full, TreeFilter = Automation.ControlViewCondition };
@@ -287,60 +296,63 @@ namespace JarvisNative
 
         // ------------------------------------------------------------------------------------------ flat scan (OCR map / click_text)
         static readonly Dictionary<string, AutomationElement> flatCache = new Dictionary<string, AutomationElement>();
+        static readonly object flatScanGate = new object();
         static int flatSeq;
 
-        public static Dictionary<string, object> FlatScan(IntPtr h0, int max, string query)
+        public static Dictionary<string, object> FlatScan(IntPtr h0, int max, string query, bool allowRetry = true)
         {
-            var outp = new List<object>();
-            if (h0 == IntPtr.Zero) return new Dictionary<string, object> { ["window"] = "", ["cls"] = "", ["elements"] = outp };
-            lock (flatCache) { flatCache.Clear(); flatSeq = 0; }
-            var root = AutomationElement.FromHandle(h0);
-            string cls = "";
-            try { cls = root.Current.ClassName; } catch { }
-            var cache = TreeCache();
-            var q = (query ?? "").ToLowerInvariant();
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            var queue = new Queue<(AutomationElement el, int depth)>();
-            queue.Enqueue((root, 0));
-            while (queue.Count > 0 && outp.Count < max && DateTime.UtcNow < deadline)
+            lock (flatScanGate)
             {
-                var (el, depth) = queue.Dequeue();
-                AutomationElement withKids;
-                try { using (cache.Activate()) withKids = el.GetUpdatedCache(cache); } catch { continue; }
-                if (depth > 0)
+                var outp = new List<object>();
+                if (h0 == IntPtr.Zero) return new Dictionary<string, object> { ["window"] = "", ["cls"] = "", ["elements"] = outp };
+                lock (flatCache) { flatCache.Clear(); flatSeq = 0; }
+                var root = AutomationElement.FromHandle(h0);
+                string cls = "";
+                try { cls = root.Current.ClassName; } catch { }
+                var cache = TreeCache();
+                var q = (query ?? "").ToLowerInvariant();
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                var queue = new Queue<(AutomationElement el, int depth)>();
+                queue.Enqueue((root, 0));
+                while (queue.Count > 0 && outp.Count < max && DateTime.UtcNow < deadline)
                 {
-                    var type = (Cached(withKids, AutomationElement.ControlTypeProperty) as ControlType ?? ControlType.Custom).ProgrammaticName.Replace("ControlType.", "");
-                    var r = Cached(withKids, AutomationElement.BoundingRectangleProperty) is Rect rr ? rr : Rect.Empty;
-                    var name = OneLine(Cached(withKids, AutomationElement.NameProperty) as string);
-                    var auto = Cached(withKids, AutomationElement.AutomationIdProperty) as string ?? "";
-                    bool visible = !Flag(withKids, AutomationElement.IsOffscreenProperty) && !r.IsEmpty && r.Width > 2 && r.Height > 2 && !double.IsInfinity(r.X);
-                    bool match = q.Length == 0 || name.ToLowerInvariant().Contains(q) || auto.ToLowerInvariant().Contains(q);
-                    if (visible && match && (name.Length > 0 || Interactive.Contains(type)))
+                    var (el, depth) = queue.Dequeue();
+                    AutomationElement withKids;
+                    try { using (cache.Activate()) withKids = el.GetUpdatedCache(cache); } catch { continue; }
+                    if (depth > 0)
                     {
-                        string id;
-                        lock (flatCache) { id = "e" + (++flatSeq); flatCache[id] = withKids; }
-                        string val = "";
-                        if (type == "Edit" || type == "ComboBox") val = OneLine(Cached(withKids, ValuePattern.ValueProperty) as string);
-                        outp.Add(new Dictionary<string, object>
+                        var type = (Cached(withKids, AutomationElement.ControlTypeProperty) as ControlType ?? ControlType.Custom).ProgrammaticName.Replace("ControlType.", "");
+                        var r = Cached(withKids, AutomationElement.BoundingRectangleProperty) is Rect rr ? rr : Rect.Empty;
+                        var name = OneLine(Cached(withKids, AutomationElement.NameProperty) as string);
+                        var auto = Cached(withKids, AutomationElement.AutomationIdProperty) as string ?? "";
+                        bool visible = !Flag(withKids, AutomationElement.IsOffscreenProperty) && !r.IsEmpty && r.Width > 2 && r.Height > 2 && !double.IsInfinity(r.X);
+                        bool match = q.Length == 0 || name.ToLowerInvariant().Contains(q) || auto.ToLowerInvariant().Contains(q);
+                        if (visible && match && (name.Length > 0 || Interactive.Contains(type)))
                         {
-                            ["id"] = id, ["type"] = type, ["name"] = Clip(name, 140), ["auto"] = auto, ["x"] = (int)r.X, ["y"] = (int)r.Y, ["w"] = (int)r.Width, ["h"] = (int)r.Height,
-                            ["enabled"] = Flag(withKids, AutomationElement.IsEnabledProperty), ["value"] = Clip(val, 80), ["depth"] = depth
-                        });
+                            string id;
+                            lock (flatCache) { id = "e" + (++flatSeq); flatCache[id] = withKids; }
+                            string val = "";
+                            if (type == "Edit" || type == "ComboBox") val = OneLine(Cached(withKids, ValuePattern.ValueProperty) as string);
+                            outp.Add(new Dictionary<string, object>
+                            {
+                                ["id"] = id, ["type"] = type, ["name"] = Clip(name, 140), ["auto"] = auto, ["x"] = (int)r.X, ["y"] = (int)r.Y, ["w"] = (int)r.Width, ["h"] = (int)r.Height,
+                                ["enabled"] = Flag(withKids, AutomationElement.IsEnabledProperty), ["value"] = Clip(val, 80), ["depth"] = depth
+                            });
+                        }
                     }
+                    if (depth < 14)
+                        try { foreach (AutomationElement c in withKids.CachedChildren) queue.Enqueue((c, depth + 1)); } catch { }
                 }
-                if (depth < 14)
-                    try { foreach (AutomationElement c in withKids.CachedChildren) queue.Enqueue((c, depth + 1)); } catch { }
+                // Chromium builds its tree lazily after the first UIA request: wait once and retry
+                if (allowRetry && outp.Count < 8 && cls.StartsWith("Chrome_WidgetWin"))
+                {
+                    Thread.Sleep(1600);
+                    return FlatScan(h0, max, query, false);
+                }
+                string title = "";
+                try { title = root.Current.Name; } catch { }
+                return new Dictionary<string, object> { ["window"] = title, ["cls"] = cls, ["elements"] = outp, ["errors"] = 0, ["firstError"] = "" };
             }
-            // Chromium builds its tree lazily after the first UIA request: wait once and retry
-            if (outp.Count < 8 && cls.StartsWith("Chrome_WidgetWin") && query != "\u0001retry")
-            {
-                Thread.Sleep(1600);
-                var again = FlatScan(h0, max, string.IsNullOrEmpty(query) ? "\u0001retry" : query);
-                return again;
-            }
-            string title = "";
-            try { title = root.Current.Name; } catch { }
-            return new Dictionary<string, object> { ["window"] = title, ["cls"] = cls, ["elements"] = outp, ["errors"] = 0, ["firstError"] = "" };
         }
 
         public static Dictionary<string, object> FlatInvoke(string id, string text)

@@ -44,7 +44,8 @@ const BASE = `*{box-sizing:border-box} img{max-width:100%} h1,h2,h3{break-after:
   .toc{break-after:page} .toc p{text-indent:0;margin:0 0 4pt} .toc .l2{padding-left:1cm} code{font-family:Consolas,monospace;font-size:.9em}`
 
 export function specToHtml(spec: DocSpec): string {
-  const tpl = spec.template ?? 'modern'
+  const rawTpl = spec.template ?? 'modern'
+  const tpl: DocTemplate = rawTpl in CSS ? rawTpl : 'modern'
   const ru = isRussian(spec)
   const L = ru ? { table: 'Таблица', figure: 'Рисунок', toc: 'СОДЕРЖАНИЕ', sep: ' – ' } : { table: 'Table', figure: 'Figure', toc: 'Contents', sep: '. ' }
   const accent = { gost: '#000', academic: '#1F3864', modern: '#1F6FEB', business: '#0F766E' }[tpl]
@@ -126,21 +127,42 @@ export function specToHtml(spec: DocSpec): string {
   return `<!doctype html><html lang="${ru ? 'ru' : 'en'}"><head><meta charset="utf-8"><title>${esc(spec.title ?? '')}</title><style>${BASE}${CSS[tpl] ?? CSS.modern}</style></head><body>${out.join('\n')}</body></html>`
 }
 
+let pdfSeq = 0
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
 export async function htmlToPdf(html: string, opts: { pageNumbers?: boolean } = {}): Promise<Buffer> {
   const dir = join(tmpdir(), 'jarvis-pdf')
   mkdirSync(dir, { recursive: true })
-  const file = join(dir, `doc-${Date.now()}.html`)
+  const file = join(dir, `doc-${Date.now()}-${++pdfSeq}.html`)
   writeFileSync(file, html)
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: false, javascript: false, sandbox: true } })
   try {
-    await win.loadFile(file)
-    return await win.webContents.printToPDF({
-      printBackground: true,
-      preferCSSPageSize: true,
-      displayHeaderFooter: opts.pageNumbers !== false,
-      headerTemplate: '<span></span>',
-      footerTemplate: '<div style="width:100%;text-align:center;font-size:9px;color:#666;font-family:Segoe UI,Arial"><span class="pageNumber"></span></div>'
-    })
+    await withTimeout(win.loadFile(file), 30_000, 'pdf loadFile')
+    return await withTimeout(
+      win.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: opts.pageNumbers !== false,
+        headerTemplate: '<span></span>',
+        footerTemplate: '<div style="width:100%;text-align:center;font-size:9px;color:#666;font-family:Segoe UI,Arial"><span class="pageNumber"></span></div>'
+      }),
+      60_000,
+      'pdf printToPDF'
+    )
   } finally {
     win.destroy()
     rmSync(file, { force: true })

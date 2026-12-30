@@ -1,12 +1,11 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
-import { basename, dirname, join, relative, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import type { StorageMode } from '../shared/types'
 
 export const STORAGE_POINTER_FILE = 'jarvis-storage.json'
 export const STORAGE_REDIRECT_FILE = 'storage-redirect.json'
-export const CONFIG_ITEMS = ['settings.json', 'memory.json', 'routines.json', 'threads.json', 'session.json', 'opencode'] as const
+export const CONFIG_ITEMS = ['settings.json', 'memory.json', 'routines.json', 'threads.json', 'opencode'] as const
 export const HEAVY_DATA_DIRS = ['models', 'clone'] as const
-export const RECOMMENDED_FREE_BYTES = 9 * 1024 * 1024 * 1024
 export const MIN_MIGRATION_MARGIN_BYTES = 200 * 1024 * 1024
 
 export interface StorageConfig {
@@ -168,71 +167,11 @@ export function validateAppMoveTarget(
     configDir &&
     (samePath(configDir, targetAppDir) || isSubPath(configDir, targetAppDir) || isSubPath(targetAppDir, configDir))
   ) {
-    return { ok: false, error: 'TARGET_INSIDE_CURRENT' }
+    return { ok: false, error: samePath(configDir, targetAppDir) ? 'TARGET_SAME' : 'TARGET_INSIDE_CURRENT' }
   }
   const needed = Math.ceil(Math.max(0, requiredBytes) * 1.15) + MIN_MIGRATION_MARGIN_BYTES
   if (freeBytes >= 0 && freeBytes < needed) return { ok: false, error: 'INSUFFICIENT_SPACE' }
   return { ok: true }
-}
-
-export function normalizeTargetDataDir(pickedDir: string, exeDir: string): string {
-  const picked = normPath(pickedDir)
-  const exe = normPath(exeDir)
-  if (samePath(picked, exe)) {
-    return join(exe, 'data')
-  }
-  const leaf = basename(picked).toLowerCase()
-  if (leaf === 'jarvis' || leaf === 'data') {
-    return picked
-  }
-  return join(picked, 'Jarvis')
-}
-
-export function validateMigrationTarget(
-  currentDir: string,
-  targetDir: string,
-  requiredBytes: number,
-  freeBytes: number
-): { ok: true } | { ok: false; error: string } {
-  if (!targetDir?.trim()) return { ok: false, error: 'TARGET_EMPTY' }
-  if (samePath(currentDir, targetDir)) return { ok: false, error: 'TARGET_SAME' }
-  if (isSubPath(currentDir, targetDir)) return { ok: false, error: 'TARGET_INSIDE_CURRENT' }
-  if (isSubPath(targetDir, currentDir)) return { ok: false, error: 'CURRENT_INSIDE_TARGET' }
-  const needed = Math.ceil(Math.max(0, requiredBytes) * 1.15) + MIN_MIGRATION_MARGIN_BYTES
-  if (freeBytes >= 0 && freeBytes < needed) return { ok: false, error: 'INSUFFICIENT_SPACE' }
-  return { ok: true }
-}
-
-export function writeStoragePointer(
-  exeDir: string,
-  defaultUserData: string,
-  targetDir: string
-): { mode: StorageMode; via: 'exe' | 'redirect' } {
-  const target = normPath(targetDir)
-  const config: StorageConfig = samePath(target, defaultUserData)
-    ? { mode: 'appdata' }
-    : isSubPath(exeDir, target)
-      ? { mode: 'portable', dataDir: relative(normPath(exeDir), target) || 'data' }
-      : { mode: 'custom', dataDir: target }
-
-  const pointerPath = join(exeDir, STORAGE_POINTER_FILE)
-  const redirectPath = join(defaultUserData, STORAGE_REDIRECT_FILE)
-  try {
-    writeJsonAtomic(pointerPath, config)
-    try {
-      rmSync(redirectPath, { force: true })
-    } catch {}
-    return { mode: config.mode, via: 'exe' }
-  } catch {
-    if (config.mode === 'appdata') {
-      try {
-        rmSync(redirectPath, { force: true })
-      } catch {}
-    } else {
-      writeJsonAtomic(redirectPath, { dataDir: target })
-    }
-    return { mode: config.mode, via: 'redirect' }
-  }
 }
 
 export function rewriteVenvConfig(oldDataDir: string, newDataDir: string): boolean {

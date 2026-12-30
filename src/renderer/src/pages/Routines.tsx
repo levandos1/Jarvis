@@ -8,23 +8,29 @@ import { useApp, useT } from '../store'
 
 const blank = (type: RoutineStep['type']): RoutineStep => parseStep(type, type === 'wait' ? '500' : '')
 
+let rowSeq = 0
+const newRow = (step: RoutineStep) => ({ key: `s${++rowSeq}`, step, draft: undefined as string | undefined })
+
 function Editor({ initial, onClose }: { initial: Partial<Routine>; onClose: () => void }) {
   const { t, locale } = useT()
   const [name, setName] = useState(initial.name ?? '')
   const [phrases, setPhrases] = useState<string[]>(initial.phrases ?? [])
   const [draft, setDraft] = useState('')
-  const [steps, setSteps] = useState<RoutineStep[]>(initial.steps ?? [blank('say')])
-  // raw text while typing ("640,3" must not be normalised mid-edit)
-  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const [rows, setRows] = useState(() => (initial.steps ?? [blank('say')]).map(newRow))
+  const parseDraftPhrases = (raw: string) => raw.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean)
   const addPhrase = () => {
-    const p = draft.trim()
-    if (p && !phrases.includes(p)) setPhrases([...phrases, p])
+    const incoming = parseDraftPhrases(draft)
+    if (incoming.length) setPhrases([...phrases, ...incoming.filter((p) => !phrases.includes(p))])
     setDraft('')
   }
+  const canSave = Boolean(name.trim() && (phrases.length > 0 || parseDraftPhrases(draft).length > 0))
   const save = async () => {
-    if (!name.trim() || !phrases.length) return
-    await api.invoke(IPC.routinesSave, { id: initial.id, name: name.trim(), phrases, steps })
-    await useApp.getState().loadRoutines()
+    if (!canSave) return
+    const nextPhrases = [...phrases]
+    for (const p of parseDraftPhrases(draft)) if (!nextPhrases.includes(p)) nextPhrases.push(p)
+    setPhrases(nextPhrases)
+    setDraft('')
+    await api.invoke(IPC.routinesSave, { id: initial.id, name: name.trim(), phrases: nextPhrases, steps: rows.map((r) => r.step) })
     onClose()
   }
   return (
@@ -46,50 +52,65 @@ function Editor({ initial, onClose }: { initial: Partial<Routine>; onClose: () =
           <input value={draft} placeholder="+" onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ',') && (e.preventDefault(), addPhrase())} onBlur={addPhrase} />
         </div>
         <label className="field-label">{t('routines.steps')}</label>
-        {steps.map((s, i) => (
-          <div className="step-edit" key={i}>
-            <select className="select" value={s.type} onChange={(e) => setSteps(steps.map((x, j) => (j === i ? blank(e.target.value as RoutineStep['type']) : x)))}>
-              {STEP_TYPES.map((x) => (
-                <option key={x} value={x}>
-                  {t('step.' + x)}
-                </option>
-              ))}
-            </select>
-            <input
-              className="input"
-              placeholder={STEP_HINT[s.type][locale === 'ru' ? 0 : 1]}
-              value={drafts[i] ?? stepText(s)}
-              onChange={(e) => {
-                setDrafts({ ...drafts, [i]: e.target.value })
-                setSteps(steps.map((x, j) => (j === i ? parseStep(x.type, e.target.value, x.after) : x)))
-              }}
-            />
-            <input
-              className="input after"
-              type="number"
-              min={0}
-              step={50}
-              title={t('routines.afterHint')}
-              placeholder={t('routines.after')}
-              value={s.after ?? ''}
-              onChange={(e) => setSteps(steps.map((x, j) => (j === i ? { ...x, after: Number(e.target.value) || undefined } : x)))}
-            />
-            <button className="icon-btn" title="↑" disabled={i === 0} onClick={() => setSteps(steps.map((x, j) => (j === i - 1 ? steps[i] : j === i ? steps[i - 1] : x)))}>
-              ↑
-            </button>
-            <button className="icon-btn" onClick={() => setSteps(steps.filter((_, j) => j !== i))}>
-              <X size={16} />
-            </button>
-          </div>
-        ))}
-        <button className="btn sm" onClick={() => setSteps([...steps, blank('say')])}>
+        {rows.map((row, i) => {
+          const s = row.step
+          return (
+            <div className="step-edit" key={row.key}>
+              <select
+                className="select"
+                value={s.type}
+                onChange={(e) => {
+                  const next = blank(e.target.value as RoutineStep['type'])
+                  setRows(rows.map((r) => (r.key === row.key ? { ...r, step: next, draft: undefined } : r)))
+                }}
+              >
+                {STEP_TYPES.map((x) => (
+                  <option key={x} value={x}>
+                    {t('step.' + x)}
+                  </option>
+                ))}
+              </select>
+              <input
+                className="input"
+                placeholder={STEP_HINT[s.type][locale === 'ru' ? 0 : 1]}
+                value={row.draft ?? stepText(s)}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setRows(rows.map((r) => (r.key === row.key ? { ...r, draft: val, step: parseStep(r.step.type, val, r.step.after) } : r)))
+                }}
+              />
+              <input
+                className="input after"
+                type="number"
+                min={0}
+                step={50}
+                title={t('routines.afterHint')}
+                placeholder={t('routines.after')}
+                value={s.after ?? ''}
+                onChange={(e) => setRows(rows.map((r) => (r.key === row.key ? { ...r, step: { ...r.step, after: Number(e.target.value) || undefined } } : r)))}
+              />
+              <button
+                className="icon-btn"
+                title="↑"
+                disabled={i === 0}
+                onClick={() => setRows(rows.map((r, j) => (j === i - 1 ? rows[i] : j === i ? rows[i - 1] : r)))}
+              >
+                ↑
+              </button>
+              <button className="icon-btn" onClick={() => setRows(rows.filter((r) => r.key !== row.key))}>
+                <X size={16} />
+              </button>
+            </div>
+          )
+        })}
+        <button className="btn sm" onClick={() => setRows([...rows, newRow(blank('say'))])}>
           <Plus size={14} /> {t('routines.addStep')}
         </button>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 22 }}>
           <button className="btn" onClick={onClose}>
             {t('routines.cancel')}
           </button>
-          <button className="btn primary" onClick={save}>
+          <button className="btn primary" disabled={!canSave} onClick={save}>
             {t('routines.save')}
           </button>
         </div>
@@ -156,10 +177,7 @@ export function RoutinesPage() {
                     </button>
                     <button
                       className="btn sm danger"
-                      onClick={async () => {
-                        await api.invoke(IPC.routinesDelete, r.id)
-                        await useApp.getState().loadRoutines()
-                      }}
+                      onClick={() => void api.invoke(IPC.routinesDelete, r.id)}
                     >
                       <Trash2 size={13} />
                     </button>

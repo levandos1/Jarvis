@@ -1,8 +1,7 @@
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, rmSync, renameSync, statSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'fs'
 import { join, dirname } from 'path'
-import { spawn, spawnSync } from 'child_process'
-import { Readable } from 'stream'
-import { pipeline } from 'stream/promises'
+import { execFile, spawn } from 'child_process'
+import { promisify } from 'util'
 import { app, net } from 'electron'
 import type { ModelAsset, SetupProgress } from '../shared/types'
 import { downloadResumable, formatTransferDetail, parsePep503Wheel } from './wheel-fetch'
@@ -51,63 +50,64 @@ export function listAssets(base: string): ModelAsset[] {
   return listAssetsPure(base, checkOpts())
 }
 
+const execFileAsync = promisify(execFile)
+
 async function download(url: string, dest: string, onProgress: (received: number, total: number) => void) {
   mkdirSync(dirname(dest), { recursive: true })
-  const tmp = dest + '.part'
-  // Electron's network stack honours the system proxy (plain Node fetch is fallback for CLI scripts)
-  const fetchFn = net?.fetch ? net.fetch.bind(net) : globalThis.fetch
-  const res = await fetchFn(url, { redirect: 'follow' })
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`)
-  const total = Number(res.headers.get('content-length') || 0)
-  let received = 0
-  const src = Readable.fromWeb(res.body as any)
-  src.on('data', (c: Buffer) => {
-    received += c.length
-    onProgress(received, total)
-  })
-  await pipeline(src, createWriteStream(tmp))
-  renameSync(tmp, dest)
+  try {
+    await downloadResumable({
+      url,
+      dest,
+      concurrency: 1,
+      fetchFn: getFetchFn(),
+      onProgress: (p) => onProgress(p.received, p.total)
+    })
+  } catch (e) {
+    try {
+      rmSync(dest + '.part', { force: true })
+      rmSync(dest + '.meta.json', { force: true })
+    } catch {}
+    throw e
+  }
 }
 
 function getFetchFn(): typeof fetch {
   return (net?.fetch ? net.fetch.bind(net) : globalThis.fetch) as typeof fetch
 }
 
-function hasInstalledTorch(base: string): boolean {
+async function hasInstalledTorch(base: string): Promise<boolean> {
   const py = join(base, 'clone', 'venv', 'Scripts', 'python.exe')
   if (!existsSync(py)) return false
   try {
-    const res = spawnSync(py, ['-c', 'import torch, torchaudio'], { timeout: 15_000, windowsHide: true })
-    return res.status === 0
+    await execFileAsync(py, ['-c', 'import torch, torchaudio'], { timeout: 15_000, windowsHide: true })
+    return true
   } catch {
     return false
   }
 }
 
-function detectTargetCudaChannel(): 'cu128' | 'cu124' | 'cpu' {
+async function detectTargetCudaChannel(): Promise<'cu128' | 'cu124' | 'cpu'> {
   try {
-    const res = spawnSync('nvidia-smi', ['--query-gpu=compute_cap', '--format=csv,noheader'], {
+    const { stdout } = await execFileAsync('nvidia-smi', ['--query-gpu=compute_cap', '--format=csv,noheader'], {
       timeout: 5000,
       windowsHide: true,
       encoding: 'utf8'
     })
-    if (res.status === 0 && res.stdout) {
-      const first = res.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
-      const cc = first ? Number.parseFloat(first) : 0
-      if (Number.isFinite(cc) && cc >= 10.0) return 'cu128'
-      if (Number.isFinite(cc) && cc > 0) return 'cu124'
-    }
+    const first = stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
+    const cc = first ? Number.parseFloat(first) : 0
+    if (Number.isFinite(cc) && cc >= 10.0) return 'cu128'
+    if (Number.isFinite(cc) && cc > 0) return 'cu124'
   } catch {}
   return 'cpu'
 }
 
-function detectTargetPyTag(base: string, pythonPath?: string): string {
+async function detectTargetPyTag(base: string, pythonPath?: string): Promise<string> {
   const candidates = [join(base, 'clone', 'venv', 'Scripts', 'python.exe'), pythonPath].filter(
     (p): p is string => Boolean(p && existsSync(p))
   )
   for (const py of candidates) {
     try {
-      const res = spawnSync(
+      const { stdout } = await execFileAsync(
         py,
         [
           '-c',
@@ -115,8 +115,8 @@ function detectTargetPyTag(base: string, pythonPath?: string): string {
         ],
         { timeout: 5000, windowsHide: true, encoding: 'utf8' }
       )
-      const tag = (res.stdout || '').trim()
-      if (res.status === 0 && /^cp3(10|11|12)$/.test(tag)) return tag
+      const tag = (stdout || '').trim()
+      if (/^cp3(10|11|12)$/.test(tag)) return tag
     } catch {}
   }
   return 'cp311'
@@ -127,12 +127,12 @@ async function prefetchTorchWheels(
   opts: InstallAssetOptions | undefined,
   onProgress: (p: SetupProgress) => void
 ): Promise<boolean> {
-  if (hasInstalledTorch(base)) {
+  if (await hasInstalledTorch(base)) {
     onProgress({ id: 'f5-jarvis-voice', phase: 'installing', received: 72, total: 100, detail: 'PyTorch уже установлен' })
     return true
   }
-  const channel = detectTargetCudaChannel()
-  const pyTag = detectTargetPyTag(base, opts?.pythonPath)
+  const channel = await detectTargetCudaChannel()
+  const pyTag = await detectTargetPyTag(base, opts?.pythonPath)
   const version = channel === 'cu124' ? '2.6.0' : '2.7.1'
   const fetchFn = getFetchFn()
 
@@ -247,7 +247,7 @@ async function installF5Voice(base: string, onProgress: (p: SetupProgress) => vo
   })
   if (torchReady) floorPct = Math.max(floorPct, 72)
 
-  const psArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-DataDir', base, '-SkipPiper']
+  const psArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-DataDir', base, '-SkipPiper', '-SkipModelCheck']
   if (opts?.pythonPath) psArgs.push('-PythonPath', opts.pythonPath)
   else if (opts?.allowPythonInstall) psArgs.push('-AllowPythonDownload')
   else psArgs.push('-NoPythonDownload')

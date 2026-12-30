@@ -1,8 +1,6 @@
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
 import { createInterface } from 'readline'
-import { join } from 'path'
-import { existsSync } from 'fs'
-import { app } from 'electron'
+import { resourcePath } from './paths'
 
 export interface WinWindow {
   hwnd: number
@@ -49,11 +47,8 @@ export interface OcrResult {
   lines: OcrLine[]
 }
 
-const scriptPath = () => (app.isPackaged ? join(process.resourcesPath, 'bridge.ps1') : join(app.getAppPath(), 'resources', 'bridge.ps1'))
-
-/** jarvis-native.exe (C#, .NET Framework 4.8 — part of Windows): the computer-use engine. bridge.ps1 is the fallback. */
-export const nativePath = () => (app.isPackaged ? join(process.resourcesPath, 'native', 'jarvis-native.exe') : join(app.getAppPath(), 'resources', 'native', 'jarvis-native.exe'))
-export const hasNative = () => existsSync(nativePath())
+/** jarvis-native.exe (C#, .NET Framework 4.8 — part of Windows): the computer-use engine. */
+export const nativePath = () => resourcePath('native', 'jarvis-native.exe')
 
 /** Persistent helper process exposing mouse/keyboard/UIA/OCR/screenshot and window-state primitives (JSON lines). */
 export class WinBridge {
@@ -62,16 +57,24 @@ export class WinBridge {
   private seq = 0
   private ready: Promise<void> | null = null
   private idleTimer: NodeJS.Timeout | null = null
-  /** each bridge is a ~100 MB PowerShell: stop it when unused, it restarts on the next call */
   constructor(private idleMs = 90_000) {}
 
   private start() {
     if (this.ready) return this.ready
     this.ready = new Promise<void>((resolve, reject) => {
-      const p = hasNative()
-        ? spawn(nativePath(), [], { windowsHide: true })
-        : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath()], { windowsHide: true })
+      const p = spawn(nativePath(), [], { windowsHide: true })
       this.proc = p
+      const startTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+        }
+        try { p.kill() } catch {}
+        reject(new Error('bridge start timeout'))
+      }, 20000)
+      let settled = false
       const rl = createInterface({ input: p.stdout })
       rl.on('line', (line) => {
         let m: any
@@ -80,24 +83,55 @@ export class WinBridge {
         } catch {
           return
         }
-        if (m.id === 0) return resolve()
+        if (m.id === 0) {
+          if (!settled) {
+            settled = true
+            clearTimeout(startTimer)
+            resolve()
+          }
+          return
+        }
         const job = this.pending.get(m.id)
         if (!job) return
         clearTimeout(job.timer)
         this.pending.delete(m.id)
         m.ok ? job.resolve(m.result) : job.reject(new Error(m.error))
       })
+      p.stdin.on('error', () => {})
+      p.on('error', (err) => {
+        clearTimeout(startTimer)
+        if (!settled) {
+          settled = true
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+          for (const j of this.pending.values()) {
+            clearTimeout(j.timer)
+            j.reject(new Error('bridge error: ' + String(err)))
+          }
+          this.pending.clear()
+        }
+      })
       p.stderr.on('data', (d) => console.warn('[bridge]', d.toString().trim()))
       p.on('exit', () => {
-        this.proc = null
-        this.ready = null
-        for (const j of this.pending.values()) {
-          clearTimeout(j.timer)
-          j.reject(new Error('bridge exited'))
+        clearTimeout(startTimer)
+        rl.close()
+        if (!settled) {
+          settled = true
+          reject(new Error('bridge exited during startup'))
         }
-        this.pending.clear()
+        if (this.proc === p) {
+          this.proc = null
+          this.ready = null
+          for (const j of this.pending.values()) {
+            clearTimeout(j.timer)
+            j.reject(new Error('bridge exited'))
+          }
+          this.pending.clear()
+        }
       })
-      setTimeout(() => reject(new Error('bridge start timeout')), 20000)
     })
     return this.ready
   }
@@ -114,6 +148,8 @@ export class WinBridge {
   async call<T = any>(cmd: string, args: Record<string, unknown> = {}, timeoutMs = 20000): Promise<T> {
     this.armIdle()
     await this.start()
+    const proc = this.proc
+    if (!proc) throw new Error('bridge not running')
     return new Promise<T>((resolve, reject) => {
       const id = ++this.seq
       const timer = setTimeout(() => {
@@ -121,7 +157,13 @@ export class WinBridge {
         reject(new Error(`bridge ${cmd} timed out`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
-      this.proc!.stdin.write(JSON.stringify({ id, cmd, ...args }) + '\n')
+      try {
+        proc.stdin.write(JSON.stringify({ id, cmd, ...args }) + '\n')
+      } catch (e) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(e instanceof Error ? e : new Error(String(e)))
+      }
     })
   }
 
@@ -132,8 +174,16 @@ export class WinBridge {
   dispose() {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = null
+    const proc = this.proc
+    this.proc = null
+    this.ready = null
+    for (const j of this.pending.values()) {
+      clearTimeout(j.timer)
+      j.reject(new Error('bridge disposed'))
+    }
+    this.pending.clear()
     try {
-      this.proc?.kill()
+      proc?.kill()
     } catch {}
   }
 }

@@ -15,7 +15,7 @@ import { lstat, readdir } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
-import type { StorageMode, StorageMoveProgress } from '../shared/types'
+import type { StorageMoveProgress } from '../shared/types'
 import {
   CONFIG_ITEMS,
   HEAVY_DATA_DIRS,
@@ -24,9 +24,7 @@ import {
   isSubPath,
   rewriteVenvConfig,
   samePath,
-  validateAppMoveTarget,
-  validateMigrationTarget,
-  writeStoragePointer
+  validateAppMoveTarget
 } from './storage'
 
 const CONFIG_ITEMS_LOWER = new Set<string>(CONFIG_ITEMS.map((n) => n.toLowerCase()))
@@ -101,10 +99,6 @@ function sumDirBytes(dir: string, skipTopLevel: boolean): number {
     } catch {}
   }
   return total
-}
-
-export function measureDataDirBytes(dir: string): number {
-  return sumDirBytes(dir, true)
 }
 
 function sumDirExcluding(dir: string, skipAbs?: string): number {
@@ -242,8 +236,8 @@ async function sumDirExcludingAsync(dir: string, skipAbs?: string): Promise<numb
 
 /** Non-blocking variant of measureAppFolderBytes so large portable/venv folders never freeze the Electron main loop. */
 export async function measureAppFolderBytesAsync(appDir: string, dataDir: string, configDir?: string): Promise<number> {
-  const skipData = isSubPath(appDir, dataDir) ? dataDir : undefined
-  const appBytes = await sumDirExcludingAsync(appDir, skipData)
+  const skipData = appDir && isSubPath(appDir, dataDir) ? dataDir : undefined
+  const appBytes = appDir ? await sumDirExcludingAsync(appDir, skipData) : 0
   if (configDir && samePath(dataDir, configDir)) {
     const [modelsBytes, cloneBytes] = await Promise.all([
       sumDirBytesAsync(join(dataDir, 'models'), false),
@@ -326,17 +320,31 @@ function relinkMovedUvVenv(newDataDir: string): void {
   } catch {}
 }
 
-function copyTreeWithRobocopy(src: string, dst: string): void {
+function copyTreeWithRobocopy(src: string, dst: string): Promise<void> {
   mkdirSync(dst, { recursive: true })
-  const res = spawnSync(
-    'robocopy.exe',
-    [src, dst, '/E', '/COPY:DAT', '/SL', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
-    { windowsHide: true }
-  )
-  // robocopy exit codes 0-7 indicate success; >= 8 indicates failure
-  if (typeof res.status === 'number' && res.status >= 8) {
-    throw new Error(`robocopy failed (exit ${res.status}) for ${src}`)
-  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'robocopy.exe',
+      [src, dst, '/E', '/COPY:DAT', '/SL', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+      { windowsHide: true, stdio: 'ignore' }
+    )
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {}
+      reject(new Error(`robocopy timed out for ${src}`))
+    }, 10 * 60_000)
+    child.once('error', (err) => {
+      clearTimeout(timer)
+      reject(new Error(`robocopy spawn failed for ${src}: ${err.message}`))
+    })
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      // robocopy exit codes 0-7 indicate success; >= 8 or null indicates failure
+      if (code === null || code >= 8) reject(new Error(`robocopy failed (exit ${code}) for ${src}`))
+      else resolve()
+    })
+  })
 }
 
 async function copyDirRecursive(
@@ -364,8 +372,8 @@ async function copyDirRecursive(
       throw e
     }
     if (opts.isCloneDir && name.toLowerCase() === '.python' && st.isDirectory() && process.platform === 'win32') {
-      const approx = sumDirBytes(src, false)
-      copyTreeWithRobocopy(src, dst)
+      const approx = await sumDirBytesAsync(src, false)
+      await copyTreeWithRobocopy(src, dst)
       onBytes(approx)
       continue
     }
@@ -383,107 +391,6 @@ async function copyDirRecursive(
   }
 }
 
-export async function migrateStorageData(opts: {
-  oldDir: string
-  newDir: string
-  exeDir: string
-  defaultUserData: string
-  onProgress?: (p: StorageMoveProgress) => void
-}): Promise<{ mode: StorageMode; via: 'exe' | 'redirect' }> {
-  const emit = (p: StorageMoveProgress) => opts.onProgress?.(p)
-  emit({ phase: 'preparing', copiedBytes: 0, totalBytes: 0, detail: 'Проверка места и прав…' })
-
-  const totalBytes = measureDataDirBytes(opts.oldDir)
-  const freeBytes = getDriveFreeBytes(opts.newDir)
-  const check = validateMigrationTarget(opts.oldDir, opts.newDir, totalBytes, freeBytes)
-  if (!check.ok) {
-    throw new Error(check.error)
-  }
-  if (!testDirWritable(opts.newDir)) {
-    throw new Error('TARGET_NOT_WRITABLE')
-  }
-
-  const createdTargetDir = !existsSync(opts.newDir)
-  mkdirSync(opts.newDir, { recursive: true })
-  let copiedBytes = 0
-  let lastEmit = 0
-  const addBytes = (delta: number, label: string) => {
-    copiedBytes += delta
-    const now = Date.now()
-    if (now - lastEmit >= 180 || copiedBytes >= totalBytes) {
-      lastEmit = now
-      emit({
-        phase: 'copying',
-        copiedBytes: Math.min(copiedBytes, Math.max(totalBytes, copiedBytes)),
-        totalBytes,
-        detail: label
-      })
-    }
-  }
-
-  try {
-    if (existsSync(opts.oldDir)) {
-      const topEntries = readdirSync(opts.oldDir)
-      for (const name of topEntries) {
-        const lower = name.toLowerCase()
-        if (TRANSIENT_TOP_LEVEL.has(lower)) continue
-        const src = join(opts.oldDir, name)
-        const dst = join(opts.newDir, name)
-        const st = lstatSync(src)
-        if (st.isSymbolicLink()) continue
-        const isOptional = OPTIONAL_TOP_LEVEL.has(lower)
-        const label = `Копирование ${name}…`
-        emit({ phase: 'copying', copiedBytes, totalBytes, detail: label })
-        if (st.isDirectory()) {
-          await copyDirRecursive(src, dst, (d) => addBytes(d, label), {
-            allowOptionalSkip: isOptional,
-            isCloneDir: lower === 'clone'
-          })
-        } else if (st.isFile()) {
-          try {
-            await copyFileStream(src, dst, (d) => addBytes(d, label))
-          } catch (e) {
-            if (!isOptional) throw e
-          }
-        }
-      }
-    }
-
-    emit({ phase: 'verifying', copiedBytes: totalBytes, totalBytes, detail: 'Проверка перенесённых файлов…' })
-    rewriteVenvConfig(opts.oldDir, opts.newDir)
-
-    if (existsSync(join(opts.oldDir, 'settings.json')) && !existsSync(join(opts.newDir, 'settings.json'))) {
-      throw new Error('VERIFY_MISSING_SETTINGS')
-    }
-    if (existsSync(join(opts.oldDir, 'models')) && !existsSync(join(opts.newDir, 'models'))) {
-      throw new Error('VERIFY_MISSING_MODELS')
-    }
-    const newPy = join(opts.newDir, 'clone', 'venv', 'Scripts', 'python.exe')
-    if (existsSync(newPy)) {
-      const pyCheck = spawnSync(newPy, ['-c', 'import sys; print(sys.version)'], {
-        timeout: 5000,
-        windowsHide: true,
-        encoding: 'utf8'
-      })
-      if (pyCheck.status !== 0) {
-        throw new Error('VERIFY_PYTHON_FAILED')
-      }
-    }
-
-    const pointer = writeStoragePointer(opts.exeDir, opts.defaultUserData, opts.newDir)
-    emit({ phase: 'restarting', copiedBytes: totalBytes, totalBytes, detail: 'Перезапуск Jarvis…' })
-    return pointer
-  } catch (e: any) {
-    if (createdTargetDir) {
-      try {
-        rmSync(opts.newDir, { recursive: true, force: true })
-      } catch {}
-    }
-    emit({ phase: 'error', copiedBytes: 0, totalBytes, error: String(e?.message || e) })
-    throw e
-  }
-}
-
 export async function migrateAppFolder(opts: {
   appDir: string
   oldDataDir: string
@@ -494,7 +401,7 @@ export async function migrateAppFolder(opts: {
   const emit = (p: StorageMoveProgress) => opts.onProgress?.(p)
   emit({ phase: 'preparing', copiedBytes: 0, totalBytes: 0, detail: 'Проверка места и прав…' })
 
-  const totalBytes = measureAppFolderBytes(opts.appDir, opts.oldDataDir, opts.configDir)
+  const totalBytes = await measureAppFolderBytesAsync(opts.appDir, opts.oldDataDir, opts.configDir)
   const freeBytes = getDriveFreeBytes(opts.newAppDir)
   const check = validateAppMoveTarget(opts.appDir, opts.oldDataDir, opts.newAppDir, totalBytes, freeBytes, opts.configDir)
   if (!check.ok) throw new Error(check.error)
@@ -522,12 +429,12 @@ export async function migrateAppFolder(opts: {
   }
 
   try {
-    // 1. Copy application binaries & resources (excluding data/ and jarvis-storage.json)
+    // 1. Copy application binaries & resources (excluding the active data dir and jarvis-storage.json)
     const appEntries = readdirSync(opts.appDir)
     for (const name of appEntries) {
       const lower = name.toLowerCase()
-      if (lower === 'data' || lower === STORAGE_POINTER_FILE.toLowerCase()) continue
       const src = join(opts.appDir, name)
+      if (lower === 'data' || lower === STORAGE_POINTER_FILE.toLowerCase() || samePath(src, opts.oldDataDir)) continue
       const dst = join(opts.newAppDir, name)
       const st = lstatSync(src)
       if (st.isSymbolicLink()) continue
@@ -615,7 +522,6 @@ export function spawnPostQuitAppMoveFinish(opts: {
   defaultAppData: string
   exeName?: string
 }): void {
-  const esc = (s: string) => s.replace(/'/g, "''")
   const exeName = opts.exeName || 'Jarvis.exe'
   const oldApp = opts.oldAppDir.replace(/[\\/]+$/, '')
   const newApp = opts.newAppDir.replace(/[\\/]+$/, '')
@@ -625,15 +531,23 @@ export function spawnPostQuitAppMoveFinish(opts: {
   const redirectPath = join(opts.defaultAppData, STORAGE_REDIRECT_FILE)
   const scriptPath = join(tmpdir(), `jarvis-app-move-${process.pid}-${Date.now()}.ps1`)
 
+  // Pass all paths via environment variables (no single-quote interpolation / Unicode quote injection)
+  // and save with UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII characters accurately.
   const ps = [
     `$targetPid = ${opts.pid}`,
     `Wait-Process -Id $targetPid -Timeout 15 -ErrorAction SilentlyContinue`,
     `Start-Sleep -Milliseconds 700`,
-    `$oldApp = '${esc(oldApp)}'`,
-    `$newApp = '${esc(newApp)}'`,
-    `$oldData = '${esc(oldData)}'`,
-    `$oldExe = Join-Path $oldApp '${esc(exeName)}'`,
-    `$newExe = Join-Path $newApp '${esc(exeName)}'`,
+    `$oldApp = $env:J_OLD_APP`,
+    `$newApp = $env:J_NEW_APP`,
+    `$oldData = $env:J_OLD_DATA`,
+    `$oldPrefix = $oldApp + '\\'`,
+    `$newExe = Join-Path $newApp $env:J_EXE_NAME`,
+    `function Replace-Prefix([string]$val) {`,
+    `  if (-not $val) { return $null }`,
+    `  if ($val.Equals($oldApp, [StringComparison]::OrdinalIgnoreCase)) { return $newApp }`,
+    `  if ($val.StartsWith($oldPrefix, [StringComparison]::OrdinalIgnoreCase)) { return $newApp + $val.Substring($oldApp.Length) }`,
+    `  return $null`,
+    `}`,
     // Update Desktop & Start Menu shortcuts pointing at the old folder
     `try {`,
     `  $ws = New-Object -ComObject WScript.Shell`,
@@ -643,33 +557,39 @@ export function spawnPostQuitAppMoveFinish(opts: {
     `    Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
     `      try {`,
     `        $sc = $ws.CreateShortcut($_.FullName)`,
-    `        if ($sc.TargetPath -and $sc.TargetPath.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `          $sc.TargetPath = $newApp + $sc.TargetPath.Substring($oldApp.Length)`,
-    `          if ($sc.WorkingDirectory -and $sc.WorkingDirectory.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `            $sc.WorkingDirectory = $newApp + $sc.WorkingDirectory.Substring($oldApp.Length)`,
-    `          }`,
-    `          if ($sc.IconLocation -and $sc.IconLocation.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `            $sc.IconLocation = $newApp + $sc.IconLocation.Substring($oldApp.Length)`,
-    `          }`,
+    `        $nt = Replace-Prefix $sc.TargetPath`,
+    `        if ($nt) {`,
+    `          $sc.TargetPath = $nt`,
+    `          $nw = Replace-Prefix $sc.WorkingDirectory`,
+    `          if ($nw) { $sc.WorkingDirectory = $nw }`,
+    `          $ni = Replace-Prefix $sc.IconLocation`,
+    `          if ($ni) { $sc.IconLocation = $ni }`,
     `          $sc.Save()`,
     `        }`,
     `      } catch {}`,
     `    }`,
     `  }`,
     `} catch {}`,
-    // Update HKCU Uninstall / InstallLocation registry entries so Uninstall and auto-update target the new folder
+    // Update HKCU Uninstall registry entries only (never touch unrelated HKCU\Software keys)
     `try {`,
-    `  foreach ($hive in @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKCU:\\Software')) {`,
-    `    if (-not (Test-Path -LiteralPath $hive)) { continue }`,
+    `  $hive = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'`,
+    `  if (Test-Path -LiteralPath $hive) {`,
     `    Get-ChildItem -LiteralPath $hive -ErrorAction SilentlyContinue | ForEach-Object {`,
     `      $kp = $_.PSPath`,
     `      $props = Get-ItemProperty -LiteralPath $kp -ErrorAction SilentlyContinue`,
     `      if (-not $props) { return }`,
     `      foreach ($valName in @('InstallLocation', 'DisplayIcon', 'UninstallString', 'QuietUninstallString')) {`,
     `        $v = $props.$valName`,
-    `        if ($v -is [string] -and $v.IndexOf($oldApp, [StringComparison]::OrdinalIgnoreCase) -ge 0) {`,
-    `          $nv = [regex]::Replace($v, [regex]::Escape($oldApp), $newApp, [Text.RegularExpressions.RegexOptions]::IgnoreCase)`,
-    `          Set-ItemProperty -LiteralPath $kp -Name $valName -Value $nv -ErrorAction SilentlyContinue`,
+    `        if ($v -is [string]) {`,
+    `          $idx = $v.IndexOf($oldApp, [StringComparison]::OrdinalIgnoreCase)`,
+    `          if ($idx -ge 0) {`,
+    `            $endIdx = $idx + $oldApp.Length`,
+    `            $boundaryOk = ($endIdx -eq $v.Length) -or (@('\\', '/', '"', ',', ' ') -contains $v[$endIdx])`,
+    `            if ($boundaryOk) {`,
+    `              $nv = $v.Substring(0, $idx) + $newApp + $v.Substring($endIdx)`,
+    `              Set-ItemProperty -LiteralPath $kp -Name $valName -Value $nv -ErrorAction SilentlyContinue`,
+    `            }`,
+    `          }`,
     `        }`,
     `      }`,
     `    }`,
@@ -690,52 +610,28 @@ export function spawnPostQuitAppMoveFinish(opts: {
         : `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath $oldData)) { break }`,
     `  Start-Sleep -Milliseconds 600`,
     `}`,
-    `Remove-Item -LiteralPath '${esc(redirectPath)}' -Force -ErrorAction SilentlyContinue`,
+    `if ($env:J_REDIRECT) { Remove-Item -LiteralPath $env:J_REDIRECT -Force -ErrorAction SilentlyContinue }`,
     `if (Test-Path -LiteralPath $newExe) { Start-Process -FilePath $newExe -WorkingDirectory $newApp }`,
     `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`
   ].filter(Boolean).join('\r\n')
 
-  writeFileSync(scriptPath, ps, 'utf8')
+  writeFileSync(scriptPath, '\uFEFF' + ps, 'utf8')
   const child = spawn(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
-  )
-  child.unref()
-}
-
-export function spawnPostQuitCleanupAndRelaunch(opts: {
-  pid: number
-  oldDir: string
-  exePath: string
-  args?: string[]
-  isPackaged: boolean
-}): void {
-  const esc = (s: string) => s.replace(/'/g, "''")
-  const scriptPath = join(tmpdir(), `jarvis-move-cleanup-${process.pid}-${Date.now()}.ps1`)
-  const argLine =
-    opts.args && opts.args.length
-      ? ` -ArgumentList @(${opts.args.map((a) => `'${esc(a)}'`).join(', ')})`
-      : ''
-  const launchLine = opts.isPackaged ? `Start-Process -FilePath '${esc(opts.exePath)}'${argLine}` : ''
-  const ps = [
-    `$targetPid = ${opts.pid}`,
-    `Wait-Process -Id $targetPid -Timeout 15 -ErrorAction SilentlyContinue`,
-    `Start-Sleep -Milliseconds 500`,
-    `$oldDir = '${esc(opts.oldDir)}'`,
-    `for ($i = 0; $i -lt 4; $i++) {`,
-    `  if (-not (Test-Path -LiteralPath $oldDir)) { break }`,
-    `  Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue`,
-    `  Start-Sleep -Milliseconds 500`,
-    `}`,
-    launchLine,
-    `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`
-  ].join('\r\n')
-  writeFileSync(scriptPath, ps, 'utf8')
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        J_OLD_APP: oldApp,
+        J_NEW_APP: newApp,
+        J_OLD_DATA: oldData,
+        J_EXE_NAME: exeName,
+        J_REDIRECT: redirectPath
+      }
+    }
   )
   child.unref()
 }

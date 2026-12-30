@@ -19,8 +19,9 @@ Jarvis builds on the following open-source projects and models. Please respect t
 | [OpenAI Whisper](https://github.com/openai/whisper) | optional English recogniser | MIT |
 | [Piper](https://github.com/rhasspy/piper) + `ru_RU` voices | fast text-to-speech | MIT |
 | `jgkawell/jarvis` Piper voice | community English "Jarvis" voice | MIT (as published by the author) |
-| [XTTS-v2](https://huggingface.co/coqui/XTTS-v2) (Coqui) | optional GPU voice cloning | **Coqui Public Model License — non-commercial use only** |
-| [Fish Audio](https://fish.audio) cloud TTS | optional cloud voices (own key, or through the shared free voice server) | service terms apply; text is sent to the service |
+| [F5-TTS](https://github.com/SWivid/F5-TTS) / [F5-TTS_RUSSIAN](https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN) | primary local neural voice (RU/EN) | MIT (code); see model card for weights |
+| [RUAccent](https://github.com/Den4ikAI/ruaccent) & [num2words](https://github.com/savoirfairelinux/num2words) | Russian stress marks & number-to-words preprocessing | Apache-2.0 / LGPL-2.1 |
+| [uv](https://github.com/astral-sh/uv) | isolated Python & package manager for local F5 runtime | Apache-2.0 / MIT |
 | Windows OCR (`Windows.Media.Ocr`), UI Automation | on-screen text / controls | part of Windows |
 | [docx](https://github.com/dolanmiu/docx) | Word document generation | MIT |
 | [PptxGenJS](https://github.com/gitbrent/PptxGenJS) | PowerPoint generation | MIT |
@@ -33,9 +34,6 @@ Jarvis builds on the following open-source projects and models. Please respect t
 
 ## Notes
 
-* The cloned-voice engine is trained on the user's *own* reference recordings (`RuJarvisSounds/`). Those recordings and the
-  resulting fine-tuned weights (`voice/gpt_best.pth`) are **not** part of the distributable and are git-ignored. The voice of
-  a film character may be protected; use cloned voices for personal use only.
 * "JARVIS" is a Marvel character name; this project is an independent, non-commercial fan implementation.
 * No telemetry is collected. Speech is processed locally; the only network traffic is to the model endpoint you configure
   (opencode / Zen) and one-time model downloads from GitHub / Hugging Face.

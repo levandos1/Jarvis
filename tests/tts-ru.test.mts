@@ -18,9 +18,11 @@ test('intToRussianWords converts required integers and scales', () => {
 
 test('normalizeNumbersRu handles decimals including negative zero', () => {
   assert.equal(normalizeNumbersRu('-0.5'), 'минус ноль целых пять десятых')
+  assert.equal(normalizeNumbersRu('+5'), 'плюс пять')
   assert.equal(normalizeNumbersRu('3.14'), 'три целых четырнадцать сотых')
   assert.equal(normalizeNumbersRu('0,75'), 'ноль целых семьдесят пять сотых')
   assert.equal(normalizeNumbersRu('1.5'), 'одна целая пять десятых')
+  assert.equal(normalizeNumbersRu('версия 1.2.3'), 'версия один.два.три')
 })
 
 test('normalizeNumbersRu handles percents, ranges, and time', () => {
@@ -28,6 +30,7 @@ test('normalizeNumbersRu handles percents, ranges, and time', () => {
   assert.equal(normalizeNumbersRu('1%'), 'один процент')
   assert.equal(normalizeNumbersRu('2%'), 'два процента')
   assert.equal(normalizeNumbersRu('3.5%'), 'три целых пять десятых процента')
+  assert.equal(normalizeNumbersRu('10-20%'), 'десять — двадцать процентов')
 
   assert.equal(normalizeNumbersRu('5-10'), 'пять — десять')
   assert.equal(normalizeNumbersRu('-5–10'), 'минус пять — десять')
@@ -47,5 +50,6 @@ test('preparePiperRuText applies pronunciation rules without plus and strips str
   assert.equal(stripped, 'В старом замке висит замок, очень тихо')
   assert.equal(stripped.includes('+'), false)
 
+  assert.equal(preparePiperRuText('steam, windows, api'), 'Стим, Виндоус, эй-пи-ай')
   assert.equal(preparePiperRuText('.'), '.')
 })

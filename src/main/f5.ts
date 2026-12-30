@@ -1,5 +1,6 @@
 import { spawn, ChildProcess } from 'child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { randomBytes } from 'crypto'
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { createServer } from 'net'
 import { app } from 'electron'
@@ -21,12 +22,12 @@ function freePort(): Promise<number> {
 }
 
 /**
- * Optional local GPU voice engine (F5-TTS_RUSSIAN v2 + RUAccent, or legacy XTTS-v2) running as a Python sidecar.
+ * Optional local GPU/CPU voice engine (F5-TTS_RUSSIAN v2 + RUAccent) running as a Python sidecar.
  * Layout, first match wins:
  *   <userData>/clone/{venv, f5_server.py, f5_ru/model_v2.safetensors, refs}  — installed copy (install-f5.ps1)
  *   <app>/voice/{.venv, f5_server.py, f5_ru/model_v2.safetensors, dataset|ref} — development checkout
  */
-export class XttsSidecar extends EventEmitter {
+export class F5Sidecar extends EventEmitter {
   state: CloneState = 'off'
   private proc: ChildProcess | null = null
   private port = 0
@@ -35,6 +36,8 @@ export class XttsSidecar extends EventEmitter {
   lastUsed = Date.now()
   private idleTimer: NodeJS.Timeout | null = null
   private failCooldownUntil = 0
+  private stopGen = 0
+  private authToken = ''
   idleMinutes = 10
 
   paths() {
@@ -75,9 +78,9 @@ export class XttsSidecar extends EventEmitter {
       }
     }
     return {
-      python: pick(join(user, 'venv', 'Scripts', 'python.exe'), join(dev, '.venv', 'Scripts', 'python.exe')),
-      script: pick(join(user, 'xtts_server.py'), join(dev, 'xtts_server.py')),
-      refs: hasWav(join(user, 'refs')) ? join(user, 'refs') : devRefs
+      python: join(user, 'venv', 'Scripts', 'python.exe'),
+      script: userF5,
+      refs: join(user, 'refs')
     }
   }
 
@@ -86,7 +89,15 @@ export class XttsSidecar extends EventEmitter {
     try {
       const userClone = join(dataDir(), 'clone')
       if (p.script.startsWith(userClone) && !existsSync(join(userClone, '.f5-installed.json'))) return false
-      return existsSync(p.python) && existsSync(p.script) && existsSync(p.refs) && readdirSync(p.refs).some((f) => f.endsWith('.wav'))
+      const voiceRoot = join(p.script, '..')
+      return (
+        existsSync(p.python) &&
+        existsSync(p.script) &&
+        existsSync(join(voiceRoot, 'f5_ru', 'model_v2.safetensors')) &&
+        existsSync(join(voiceRoot, 'f5_ru', 'vocab.txt')) &&
+        existsSync(p.refs) &&
+        readdirSync(p.refs).some((f) => f.endsWith('.wav'))
+      )
     } catch {
       return false
     }
@@ -108,17 +119,26 @@ export class XttsSidecar extends EventEmitter {
     const srcDir = join(process.resourcesPath, 'voice')
     const dstDir = join(dataDir(), 'clone')
     if (!existsSync(dstDir)) return
-    for (const name of ['f5_server.py', 'pronunciation.json']) {
+    const syncFile = (src: string, dst: string) => {
       try {
-        const src = join(srcDir, name)
-        const dst = join(dstDir, name)
-        if (!existsSync(src)) continue
+        if (!existsSync(src)) return
         const srcBuf = readFileSync(src)
         if (!existsSync(dst) || !readFileSync(dst).equals(srcBuf)) {
-          mkdirSync(dstDir, { recursive: true })
+          mkdirSync(join(dst, '..'), { recursive: true })
           copyFileSync(src, dst)
         }
       } catch {}
+    }
+    for (const name of ['f5_server.py', 'pronunciation.json', join('f5_ru', 'vocab.txt')]) {
+      syncFile(join(srcDir, name), join(dstDir, name))
+    }
+    const dstRefs = join(dstDir, 'refs')
+    const hasDstWav = existsSync(dstRefs) && readdirSync(dstRefs).some((f) => f.endsWith('.wav'))
+    if (!hasDstWav) {
+      const srcRefs = existsSync(join(srcDir, 'ref', 'ref_01.wav')) ? join(srcDir, 'ref') : join(srcDir, 'dataset')
+      for (const name of ['ref_01.wav', 'metadata.json']) {
+        syncFile(join(srcRefs, name), join(dstRefs, name))
+      }
     }
   }
 
@@ -132,7 +152,7 @@ export class XttsSidecar extends EventEmitter {
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'xtts_server\\.py|f5_server\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'f5_server\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
           ],
           { windowsHide: true, stdio: 'ignore' }
         )
@@ -168,18 +188,24 @@ export class XttsSidecar extends EventEmitter {
     if (this.state === 'error' && Date.now() < this.failCooldownUntil) {
       return Promise.reject(new Error(this.lastError || 'voice clone failed recently'))
     }
-    this.starting = this.start().finally(() => (this.starting = null))
-    return this.starting
+    const p = this.start().finally(() => {
+      if (this.starting === p) this.starting = null
+    })
+    this.starting = p
+    return p
   }
 
   private async start() {
+    const gen = this.stopGen
     if (!this.available()) throw new Error('voice clone is not installed')
     this.set('starting')
     this.lastError = ''
     this.syncBundledFiles()
     this.port = await freePort()
+    this.authToken = randomBytes(24).toString('hex')
     const p = this.paths()
     await this.killStale()
+    if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
     const userClone = join(dataDir(), 'clone')
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
     if (p.script.startsWith(userClone)) {
@@ -190,30 +216,39 @@ export class XttsSidecar extends EventEmitter {
       env.TORCH_HOME = join(cacheRoot, 'torch')
       env.XDG_CACHE_HOME = cacheRoot
     }
-    const proc = spawn(p.python, [p.script, '--refs', p.refs, '--port', String(this.port), '--eq', '0.5', '--parent', String(process.pid)], {
-      windowsHide: true,
-      env
-    })
+    env.F5_AUTH_TOKEN = this.authToken
+    const proc = spawn(
+      p.python,
+      [p.script, '--refs', p.refs, '--port', String(this.port), '--parent', String(process.pid)],
+      {
+        windowsHide: true,
+        env
+      }
+    )
     this.proc = proc
     let log = ''
     const logFile = join(logDir(), 'clone.log')
-    try {
-      writeFileSync(logFile, `# ${new Date().toISOString()} ${p.python} ${p.script} --refs ${p.refs} --port ${this.port}\n`)
-    } catch {}
+    mkdirSync(logDir(), { recursive: true })
+    const logStream = createWriteStream(logFile, { flags: 'w', encoding: 'utf8' })
+    logStream.on('error', () => {})
+    logStream.write(`# ${new Date().toISOString()} ${p.python} ${p.script} --refs ${p.refs} --port ${this.port}\n`)
     const onData = (d: Buffer) => {
       log = (log + d.toString()).slice(-6000)
-      try {
-        appendFileSync(logFile, d)
-      } catch {}
+      logStream.write(d)
     }
     proc.stdout?.on('data', onData)
     proc.stderr?.on('data', onData)
     proc.on('error', (e) => {
       log += String(e)
+      logStream.end()
+      if (this.proc === proc) this.proc = null
+      if (gen === this.stopGen && !this.lastError) this.lastError = String(e)
     })
     // 'close' fires after the stdio streams are drained, so the log really contains the failure reason
     proc.on('close', (code) => {
-      if (this.proc === proc) this.proc = null
+      logStream.end()
+      if (this.proc !== proc || gen !== this.stopGen) return
+      this.proc = null
       if (this.state !== 'off' && this.state !== 'ready') {
         const tail = log.split('\n').map((l) => l.trim()).filter((l) => l && !/FutureWarning|weights_only|torch\.load/.test(l)).slice(-4).join(' | ')
         this.lastError = `exit code ${code}: ${tail || 'no output'} (see ${logFile})`
@@ -227,12 +262,14 @@ export class XttsSidecar extends EventEmitter {
     })
     const t0 = Date.now()
     while (Date.now() - t0 < 240_000) {
+      if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
       if (!this.proc) {
         await new Promise((r) => setTimeout(r, 300)) // let the 'close' handler fill lastError
         throw new Error('clone engine exited: ' + this.lastError)
       }
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1500) })
+        if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
         if (r.ok) {
           this.failCooldownUntil = 0
           this.set('ready')
@@ -243,7 +280,9 @@ export class XttsSidecar extends EventEmitter {
       await new Promise((r) => setTimeout(r, 1000))
     }
     this.stop()
+    this.lastError = 'clone engine start timeout'
     this.failCooldownUntil = Date.now() + 15_000
+    this.set('error')
     throw new Error('clone engine start timeout')
   }
 
@@ -264,15 +303,20 @@ export class XttsSidecar extends EventEmitter {
     await this.ensure()
     const res = await fetch(`http://127.0.0.1:${this.port}/tts`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(this.authToken ? { authorization: `Bearer ${this.authToken}` } : {})
+      },
       body: JSON.stringify({ text, lang, speed }),
       signal: AbortSignal.timeout(60_000)
     })
-    if (!res.ok) throw new Error('xtts: ' + (await res.text()).slice(0, 200))
+    if (!res.ok) throw new Error('f5: ' + (await res.text()).slice(0, 200))
     return Buffer.from(await res.arrayBuffer())
   }
 
   stop() {
+    this.stopGen++
+    this.starting = null
     if (this.idleTimer) clearInterval(this.idleTimer)
     this.idleTimer = null
     this.failCooldownUntil = 0

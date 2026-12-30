@@ -1,18 +1,12 @@
-import { IPC } from '@shared/types'
-
-export interface JarvisBridge {
-  invoke: (channel: string, ...args: any[]) => Promise<any>
-  send: (channel: string, ...args: any[]) => void
-  on: (channel: string, cb: (...args: any[]) => void) => () => void
-}
+import { IPC, type JarvisApi } from '@shared/types'
 
 declare global {
   interface Window {
-    jarvis: JarvisBridge
+    jarvis: JarvisApi
   }
 }
 
-export const api: JarvisBridge = window.jarvis ?? {
+export const api: JarvisApi = window.jarvis ?? {
   // Browser preview fallback (design mode without Electron)
   invoke: async () => undefined,
   send: () => {},

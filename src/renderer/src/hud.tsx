@@ -32,9 +32,9 @@ function Hud() {
   return (
     <div className="hud-root" style={{ alignItems: right ? 'flex-end' : 'flex-start', justifyContent: bottom ? 'flex-end' : 'flex-start', flexDirection: bottom ? 'column' : 'column-reverse' }}>
       <PermissionStack inline />
-      <AnimatePresence>
+      <AnimatePresence mode="wait">
         {text && (
-          <motion.div key={text} className={'hud-sub' + (subtitle ? '' : ' live')} initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
+          <motion.div key={subtitle ? 'sub' : 'live'} className={'hud-sub' + (subtitle ? '' : ' live')} initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.2 }}>
             {text}
           </motion.div>
         )}

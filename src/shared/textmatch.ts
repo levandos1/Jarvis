@@ -2,7 +2,7 @@
 // Pure functions — no Node/Electron APIs — so they can run in the speech worker too.
 
 const TRANSLIT: [RegExp, string][] = [
-  [/dzh|j(?=[aeiouy])/g, 'дж'],
+  [/dzh/g, 'дж'],
   [/sh/g, 'ш'],
   [/ch/g, 'ч'],
   [/ts/g, 'ц'],
@@ -95,8 +95,6 @@ export interface WakeHit {
   score: number
 }
 
-const GREETINGS = new Set(['эй', 'хей', 'hey', 'ok', 'окей', 'ладно', 'привет', 'слушай', 'йо'])
-
 /**
  * Looks for a wake alias within the first few tokens of `text`.
  * sensitivity 0..1 — higher accepts looser matches.
@@ -138,16 +136,34 @@ export function findWake(text: string, aliases: string[], sensitivity = 0.6, max
 export function stripWake(text: string, aliases: string[], sensitivity = 0.6, thresholdOverride?: number, maxLead = 4): { command: string; hit: WakeHit | null } {
   const hit = findWake(text, aliases, sensitivity, maxLead, thresholdOverride)
   if (!hit) return { command: text.trim(), hit: null }
-  const raw = text.trim().split(/\s+/)
-  let rest = raw.slice(hit.consumed)
-  // drop a trailing separator glued to the wake word, e.g. "Jarvis," already removed by token split
-  while (rest.length && /^[,.:;!?-]+$/.test(rest[0])) rest = rest.slice(1)
-  const cmd = rest.join(' ').replace(/^[,.:;!?\s-]+/, '').trim()
+  // Tokenize identically to normalize() so punctuation ("Привет,Джарвис", "Эй — Джарвис") keeps indices aligned.
+  const normTok = (s: string) => normalize(s).split(' ').filter(Boolean)
+  const rawWords = text.trim().split(/\s+/)
+  let seen = 0
+  let cutIdx = rawWords.length
+  let leftover = ''
+  for (let i = 0; i < rawWords.length; i++) {
+    const sub = normTok(rawWords[i])
+    if (seen + sub.length < hit.consumed) {
+      seen += sub.length
+      continue
+    }
+    if (seen + sub.length === hit.consumed) {
+      cutIdx = i + 1
+      break
+    }
+    // Single whitespace chunk contained punctuation + wake + command (e.g. "Джарвис,открой")
+    const parts = rawWords[i].split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    const take = hit.consumed - seen
+    leftover = parts.slice(take).join(' ')
+    cutIdx = i + 1
+    break
+  }
+  let rest = rawWords.slice(cutIdx)
+  if (leftover) rest = [leftover, ...rest]
+  while (rest.length && /^[,.:;!?—-]+$/.test(rest[0])) rest = rest.slice(1)
+  const cmd = rest.join(' ').replace(/^[,.:;!?—\s-]+/, '').trim()
   return { command: cmd, hit }
-}
-
-export function isGreeting(tok: string) {
-  return GREETINGS.has(tok)
 }
 
 /** Match a spoken command against a routine trigger phrase. Returns similarity 0..1. */
@@ -166,13 +182,14 @@ export function phraseScore(spoken: string, trigger: string): number {
  */
 export function looseWakeGate(text: string, aliases: string[]): boolean {
   const tokens = normalize(text).split(' ').filter(Boolean).slice(0, 3)
+  const hasJarvis = aliases.some((a) => /^(джарв|жарв|jarv)/.test(normalize(a)))
   for (const t of tokens) {
     const pt = phonetic(t)
     for (const a of aliases) {
       if (t.length >= 4 && pt[0] === phonetic(a)[0] && similarity(t, a) >= 0.72) return true
     }
     // Accept Jarvis-like onsets ("джаве", "жаррис", "джерал", "дервис") without false-firing on "давай".
-    if (/^(?:(?:дж|ж)[аеиуояы]?[рв]|(?:д|я)[аеия]р)/.test(t) && t.length <= 8) return true
+    if (hasJarvis && /^(?:(?:дж|ж)[аеиуояы]?[рв]|(?:д|я)[аеия]р)/.test(t) && t.length <= 8) return true
   }
   return false
 }

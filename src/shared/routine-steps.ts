@@ -35,16 +35,38 @@ export function parseStep(type: RoutineStep['type'], v: string, after?: number):
     case 'agent': return { type, prompt: t, ...extra }
     case 'type': return { type, text: v, ...extra }
     case 'keys': return { type, keys: t.replace(/\s+scan$/i, ''), ...(/\sscan$/i.test(t) ? { scan: true } : {}), ...extra }
-    case 'wait': return { type, ms: Math.max(0, Number(t.replace(/[^\d.]/g, '')) || 500), ...extra }
+    case 'wait': {
+      const raw = t.replace(/[^\d.]/g, '')
+      const n = Number(raw)
+      return { type, ms: raw === '' || !Number.isFinite(n) ? 500 : Math.max(0, n), ...extra }
+    }
     case 'move': {
       const p = pt(t) ?? { x: 0, y: 0 }
       return { type, ...p, ...extra }
     }
     case 'click': {
-      const p = /^\s*-?\d+\s*[,; ]\s*-?\d+/.test(t) ? pt(t) : null
-      const button = /\bright\b|прав/i.test(t) ? 'right' : /\bmiddle\b|средн/i.test(t) ? 'middle' : undefined
-      const count = /\bdouble\b|двойн/i.test(t) ? 2 : undefined
-      return p ? { type, ...p, ...(button ? { button } : {}), ...(count ? { count } : {}), ...extra } : { type, text: t, ...(button ? { button } : {}), ...(count ? { count } : {}), ...extra }
+      let rest = t
+      let button: 'right' | 'middle' | undefined
+      let count: number | undefined
+      for (;;) {
+        const bm = rest.match(/\s+(right|middle|правый|правая|правой|средний|средняя|средней)$/i)
+        if (bm && !button) {
+          button = /^(middle|средн)/i.test(bm[1]) ? 'middle' : 'right'
+          rest = rest.slice(0, bm.index).trim()
+          continue
+        }
+        const dm = rest.match(/\s+(double|двойной|двойным)$/i)
+        if (dm && !count) {
+          count = 2
+          rest = rest.slice(0, dm.index).trim()
+          continue
+        }
+        break
+      }
+      const p = /^\s*-?\d+\s*[,; ]\s*-?\d+/.test(rest) ? pt(rest) : null
+      return p
+        ? { type, ...p, ...(button ? { button } : {}), ...(count ? { count } : {}), ...extra }
+        : { type, text: rest, ...(button ? { button } : {}), ...(count ? { count } : {}), ...extra }
     }
     case 'scroll': {
       const dir = (t.match(/\b(up|down|left|right)\b/i)?.[1]?.toLowerCase() ?? (/вверх/i.test(t) ? 'up' : /влево/i.test(t) ? 'left' : /вправо/i.test(t) ? 'right' : 'down')) as 'up' | 'down' | 'left' | 'right'

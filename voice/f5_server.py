@@ -38,8 +38,9 @@ if os.path.isfile(DICT_PATH):
     except Exception as e:  # noqa: BLE001
         print(f'pronunciation dict error: {e}', flush=True)
 
+DICT_LOWER: dict[str, str] = {k.lower(): v for k, v in DICT.items()}
 _dict_pat = (
-    re.compile(r'\b(' + '|'.join(re.escape(k) for k in sorted(DICT, key=len, reverse=True)) + r')\b')
+    re.compile(r'\b(' + '|'.join(re.escape(k) for k in sorted(DICT, key=len, reverse=True)) + r')\b', re.IGNORECASE)
     if DICT
     else None
 )
@@ -57,7 +58,7 @@ _RANGE_RE = re.compile(
     r'[–—-]'
     r'([+\-−]?\d+(?:[\u00a0\u202f]\d{3})*(?:[.,]\d+)?)(%?)(?![\w–—-]|[.,]\d)'
 )
-_TIME_RE = re.compile(r'(?<!\w)(\d{1,2}):(\d{2})(?!\w|:\d)')
+_TIME_RE = re.compile(r'(?<!\w)([01]?\d|2[0-3]):([0-5]\d)(?!\w|:\d)')
 _NUMBER_RE = re.compile(
     r'(?<!\w)(?<!\d\.)(?<!\d,)([+\-−]?)(\d+(?:[\u00a0\u202f]\d{3})*(?:[.,]\d+)?)(%?)(?!\w|[.,]\d)'
 )
@@ -220,9 +221,9 @@ def prepare_text(text: str, lang: str) -> str:
     t = text.strip()
     if not t:
         return t
-    if _dict_pat:
-        t = _dict_pat.sub(lambda m: DICT[m.group(0)], t)
     if lang == 'ru':
+        if _dict_pat:
+            t = _dict_pat.sub(lambda m: DICT.get(m.group(0)) or DICT_LOWER.get(m.group(0).lower(), m.group(0)), t)
         t = normalize_numbers_ru(t)
         acc = _get_accentizer()
         if acc is not None:
@@ -325,13 +326,25 @@ def polish_tail(wav, sr: int, end_pause_ms: int = 300):
 
 def _watch_parent(pid: int) -> None:
     import ctypes
+    from ctypes import wintypes
+
     k32 = ctypes.windll.kernel32
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
     h = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
     if not h:
         os._exit(0)
-    while True:
-        if k32.WaitForSingleObject(h, 2000) == 0:
-            os._exit(0)
+    try:
+        while True:
+            rc = k32.WaitForSingleObject(h, 2000)
+            if rc == 0 or rc == 0xFFFFFFFF:
+                os._exit(0)
+    finally:
+        k32.CloseHandle(h)
 
 
 def configure_local_cache_env(here: str = HERE, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -364,6 +377,97 @@ def install_inference_stubs() -> None:
     sys.modules[name] = mod
 
 
+def make_handler(synth_fn, auth_token: str = '', max_cache: int = 64):
+    lock = threading.Lock()
+    cache: dict[tuple[str, str, float], bytes] = {}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _reply_err(self, code: int, msg: str):
+            data = msg.encode('utf-8', 'replace')
+            self.send_response(code)
+            self.send_header('content-type', 'text/plain; charset=utf-8')
+            self.send_header('content-length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == '/health':
+                self.send_response(200)
+                self.send_header('content-length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            if self.path != '/tts':
+                self.send_response(404)
+                self.end_headers()
+                return
+            if auth_token and self.headers.get('authorization') != f'Bearer {auth_token}':
+                self.send_response(401)
+                self.end_headers()
+                return
+            try:
+                raw_cl = self.headers.get('content-length', '0')
+                n = int(raw_cl)
+            except (TypeError, ValueError):
+                self._reply_err(400, 'invalid content-length')
+                return
+            if n < 0:
+                self._reply_err(400, 'invalid content-length')
+                return
+            if n > 1_048_576:
+                self._reply_err(413, 'payload too large')
+                return
+            try:
+                body = json.loads(self.rfile.read(n) or b'{}')
+                if not isinstance(body, dict):
+                    raise ValueError('expected JSON object')
+                raw_text = body.get('text')
+                if not isinstance(raw_text, str) or not raw_text.strip():
+                    raise ValueError('empty text')
+                raw_text = raw_text.strip()
+                lang = body.get('lang', 'ru')
+                if not isinstance(lang, str):
+                    raise ValueError('invalid lang')
+                speed = float(body.get('speed', 1.0))
+                if not (speed == speed):  # NaN check
+                    raise ValueError('invalid speed')
+                speed = min(1.8, max(0.6, speed))
+            except Exception as e:  # noqa: BLE001
+                self._reply_err(400, str(e))
+                return
+
+            try:
+                gen_text = prepare_text(raw_text, lang)
+                is_clause = bool(gen_text and gen_text[-1] in ',;:—')
+                if gen_text and gen_text[-1] not in '.!?…,;:—':
+                    gen_text += '.'
+                ckey = (raw_text, lang, round(speed, 2))
+                with lock:
+                    data = cache.get(ckey)
+                if data is None:
+                    data = synth_fn(gen_text, speed, is_clause)
+                    with lock:
+                        if len(cache) >= max_cache:
+                            cache.pop(next(iter(cache)))
+                        cache[ckey] = data
+                self.send_response(200)
+                self.send_header('content-type', 'audio/wav')
+                self.send_header('content-length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as e:  # noqa: BLE001
+                self._reply_err(500, str(e))
+
+    return H
+
+
 def main() -> None:
     configure_local_cache_env()
     install_inference_stubs()
@@ -372,8 +476,8 @@ def main() -> None:
     ap.add_argument('--refs', required=True)
     ap.add_argument('--port', type=int, default=47900)
     ap.add_argument('--parent', type=int, default=0, help='exit when this process id disappears')
-    ap.add_argument('--eq', type=float, default=0.0, help='unused; kept for CLI compatibility with xtts_server.py')
     ap.add_argument('--nfe', type=int, default=10, help='denoising steps (8 = fastest ~665ms, 10 = balanced ~688ms, 16 = high)')
+    ap.add_argument('--token', default=os.environ.get('F5_AUTH_TOKEN', ''), help='optional Bearer token required for /tts')
     args = ap.parse_args()
 
     import soundfile as sf
@@ -413,7 +517,11 @@ def main() -> None:
     f5 = F5TTS(model='F5TTS_v1_Base', ckpt_file=CKPT, vocab_file=VOCAB, device=device)
 
     # Cache processed reference duration & phonetic unit length for accurate F5-TTS duration estimation
+    import atexit
+
     _proc_ref_path, _proc_ref_text = preprocess_ref_audio_text(ref_file, ref_text)
+    if _proc_ref_path and os.path.abspath(_proc_ref_path) != os.path.abspath(ref_file):
+        atexit.register(lambda p=_proc_ref_path: os.path.isfile(p) and os.remove(p))
     _ref_wav_info = sf.info(_proc_ref_path)
     ref_sec = float(_ref_wav_info.duration)
     ref_units = phonetic_units(_proc_ref_text)
@@ -428,94 +536,47 @@ def main() -> None:
         flush=True,
     )
 
-    lock = threading.Lock()
-    cache: dict[tuple[str, str, float], bytes] = {}
-    max_cache = 64
+    infer_lock = threading.Lock()
 
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
+    def synth_fn(gen_text: str, speed: float, is_clause: bool) -> bytes:
+        fix_dur = estimate_fix_duration(gen_text, speed, ref_sec, ref_units)
+        with infer_lock, torch.no_grad():
+            wav, sr, _ = f5.infer(
+                ref_file=ref_file,
+                ref_text=ref_text,
+                gen_text=gen_text,
+                nfe_step=args.nfe,
+                speed=speed,
+                fix_duration=fix_dur,
+                seed=42,
+            )
+            clipped, tp, rem = is_tail_clipped(wav, sr)
+            if clipped:
+                gen_sec = fix_dur - ref_sec
+                fix_dur_retry = fix_dur + max(0.95, gen_sec * 0.16)
+                wav2, sr2, _ = f5.infer(
+                    ref_file=ref_file,
+                    ref_text=ref_text,
+                    gen_text=gen_text,
+                    nfe_step=args.nfe,
+                    speed=speed,
+                    fix_duration=fix_dur_retry,
+                    seed=42,
+                )
+                _clipped2, tp2, rem2 = is_tail_clipped(wav2, sr2)
+                if tp2 < tp or (abs(tp2 - tp) < 1e-6 and rem2 > rem):
+                    wav, sr = wav2, sr2
+        wav = polish_tail(wav, sr, end_pause_ms=160 if is_clause else 300)
+        buf = io.BytesIO()
+        sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')
+        return buf.getvalue()
 
-        def do_GET(self):
-            if self.path == '/health':
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'ok')
-            else:
-                self.send_response(404)
-                self.end_headers()
-
-        def do_POST(self):
-            if self.path != '/tts':
-                self.send_response(404)
-                self.end_headers()
-                return
-            try:
-                n = int(self.headers.get('content-length', 0))
-                body = json.loads(self.rfile.read(n) or b'{}')
-                raw_text = (body.get('text') or '').strip()
-                lang = body.get('lang', 'ru')
-                speed = float(body.get('speed', 1.0))
-                speed = min(1.8, max(0.6, speed))
-                if not raw_text:
-                    raise ValueError('empty text')
-                gen_text = prepare_text(raw_text, lang)
-                is_clause = bool(gen_text and gen_text[-1] in ',;:—')
-                if gen_text and gen_text[-1] not in '.!?…,;:—':
-                    gen_text += '.'
-                ckey = (raw_text, lang, round(speed, 2))
-                data = cache.get(ckey)
-                if data is None:
-                    fix_dur = estimate_fix_duration(gen_text, speed, ref_sec, ref_units)
-                    with lock, torch.no_grad():
-                        wav, sr, _ = f5.infer(
-                            ref_file=ref_file,
-                            ref_text=ref_text,
-                            gen_text=gen_text,
-                            nfe_step=args.nfe,
-                            speed=speed,
-                            fix_duration=fix_dur,
-                            seed=42,
-                        )
-                        clipped, tp, rem = is_tail_clipped(wav, sr)
-                        if clipped:
-                            gen_sec = fix_dur - ref_sec
-                            fix_dur_retry = fix_dur + max(0.95, gen_sec * 0.16)
-                            wav2, sr2, _ = f5.infer(
-                                ref_file=ref_file,
-                                ref_text=ref_text,
-                                gen_text=gen_text,
-                                nfe_step=args.nfe,
-                                speed=speed,
-                                fix_duration=fix_dur_retry,
-                                seed=42,
-                            )
-                            _clipped2, tp2, rem2 = is_tail_clipped(wav2, sr2)
-                            if tp2 < tp or (abs(tp2 - tp) < 1e-6 and rem2 > rem):
-                                wav, sr = wav2, sr2
-                    wav = polish_tail(wav, sr, end_pause_ms=160 if is_clause else 300)
-                    buf = io.BytesIO()
-                    sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')
-                    data = buf.getvalue()
-                    if len(cache) >= max_cache:
-                        cache.pop(next(iter(cache)))
-                    cache[ckey] = data
-                self.send_response(200)
-                self.send_header('content-type', 'audio/wav')
-                self.send_header('content-length', str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except Exception as e:  # noqa: BLE001
-                msg = str(e).encode('utf-8', 'replace')
-                self.send_response(500)
-                self.send_header('content-length', str(len(msg)))
-                self.end_headers()
-                self.wfile.write(msg)
+    handler_cls = make_handler(synth_fn, auth_token=args.token)
 
     if args.parent and os.name == 'nt':
         threading.Thread(target=_watch_parent, args=(args.parent,), daemon=True).start()
 
-    ThreadingHTTPServer(('127.0.0.1', args.port), H).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1', args.port), handler_cls).serve_forever()
 
 
 if __name__ == '__main__':

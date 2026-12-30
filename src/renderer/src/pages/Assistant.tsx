@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ArrowUp, Check, ChevronDown, History, MessageSquarePlus, Pencil, Trash2, Eye, FileText, Globe, Keyboard, Loader2, Mic, MousePointer2, Plus, Search, Square, Terminal, Wrench, Volume2, X, Brain, Zap, Crosshair } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, History, MessageSquarePlus, Pencil, Trash2, Eye, FileText, Globe, Keyboard, Loader2, Mic, MousePointer2, Search, Square, Terminal, Wrench, Volume2, X, Brain, Zap, Crosshair } from 'lucide-react'
 import type { AppStatus, ChatItem, ToolEvent } from '@shared/types'
 import { Orb } from '../components/Orb'
 import { Markdown } from '../components/Markdown'
@@ -17,7 +17,6 @@ const TOOL_ICON: Record<string, typeof Wrench> = {
   grep: Search,
   webfetch: Globe,
   websearch: Globe,
-  jarvis_screenshot: Eye,
   jarvis_screen_text: Eye,
   jarvis_find_on_screen: Search,
   jarvis_ui_elements: Eye,
@@ -105,7 +104,6 @@ function ThinkingPill({ item }: { item: Extract<ChatItem, { kind: 'thinking' }> 
 }
 
 function Message({ item }: { item: ChatItem }) {
-  const { t } = useT()
   switch (item.kind) {
     case 'user':
       return (
@@ -157,7 +155,6 @@ function Message({ item }: { item: ChatItem }) {
         </div>
       )
   }
-  void t
 }
 
 function relTime(ts: number, locale: string) {
@@ -177,13 +174,31 @@ function ThreadBar({ onProcess }: { onProcess: () => void }) {
   const [draft, setDraft] = useState('')
   const cur = ts.threads.find((x) => x.id === ts.currentId)
   const title = cur?.title || t('threads.newTitle')
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown)
+    }
+  }, [open])
+
   return (
-    <>
+    <div ref={wrapRef}>
       <div className="thread-bar">
         <button className="icon-btn" title={t('threads.history')} onClick={() => setOpen(!open)} style={open ? { color: 'var(--accent)' } : undefined}>
           <History size={18} />
         </button>
-        <div className="thread-title" title={title}>
+        <div className="thread-title" title={title} onClick={() => setOpen(!open)} style={{ cursor: 'pointer' }}>
           {title}
         </div>
         <button className="btn sm" onClick={onProcess} title={t('process.title')}>
@@ -252,7 +267,7 @@ function ThreadBar({ onProcess }: { onProcess: () => void }) {
           </motion.div>
         )}
       </AnimatePresence>
-    </>
+    </div>
   )
 }
 
@@ -366,7 +381,6 @@ export function AssistantPage() {
   const partial = useApp((s) => s.partial)
   const subtitle = useApp((s) => s.subtitle)
   const send = useApp((s) => s.send)
-  const reset = useApp((s) => s.resetChat)
   const [text, setText] = useState('')
   const [processOpen, setProcessOpen] = useState(false)
   const [narrow, setNarrow] = useState(false)
@@ -421,11 +435,11 @@ export function AssistantPage() {
           <div className="chips">
             <span className={'chip ' + (status.opencode === 'ready' || status.opencode === 'sleeping' ? 'ok' : status.opencode === 'error' ? 'bad' : 'warn')}>
               <i className="dot" />
-              agent · {settings.model.split('/')[1]}
+              {t('chip.agent')} · {settings.model.split('/')[1]}
             </span>
             <span className={'chip ' + (status.listeningForWake ? 'ok' : status.speech === 'missing-models' ? 'bad' : 'warn')}>
               <i className="dot" />
-              {status.listeningForWake ? `“${settings.wakePhrases[0] ?? 'jarvis'}”` : status.speech === 'missing-models' ? 'models missing' : 'wake off'}
+              {status.listeningForWake ? `“${settings.wakePhrases[0] ?? 'jarvis'}”` : status.speech === 'missing-models' ? t('chip.modelsMissing') : t('chip.wakeOff')}
             </span>
             {status.controlling && (
               <span className="chip warn">
@@ -433,10 +447,22 @@ export function AssistantPage() {
                 {locale === 'ru' ? 'управляю ПК' : 'controlling PC'}
               </span>
             )}
-            <span className={'chip ' + (status.tts === 'ready' ? 'ok' : 'warn')}>
-              <i className="dot" />
-              voice
-            </span>
+            {status.voiceVramPaused ? (
+              <button
+                className="chip warn"
+                style={{ cursor: 'pointer', background: 'transparent' }}
+                title={t('chip.voiceVramHint')}
+                onClick={() => void api.invoke(IPC.voiceReload)}
+              >
+                <i className="dot" />
+                {t('chip.voiceVram')}
+              </button>
+            ) : (
+              <span className={'chip ' + (status.clone === 'starting' ? 'warn' : status.tts === 'ready' ? 'ok' : 'warn')}>
+                <i className="dot" />
+                {status.clone === 'starting' ? t('chip.voiceLoading') : t('chip.voice')}
+              </span>
+            )}
           </div>
         </div>
 

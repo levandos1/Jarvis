@@ -1,19 +1,21 @@
 import { EventEmitter } from 'events'
 import { app, screen } from 'electron'
 import { join } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { spawn } from 'child_process'
-import { DEFAULT_SETTINGS } from '../shared/types'
-import type { AppStatus, AssistantState, ChatItem, HighlightTarget, PermissionRequest, Routine, RoutineStep, Settings, ToolEvent } from '../shared/types'
+import type { AppStatus, AssistantState, ChatItem, ExpectReply, HighlightTarget, PermissionRequest, Routine, Settings, ToolEvent } from '../shared/types'
 import { phraseScore, normalize } from '../shared/textmatch'
 import { SettingsStore, MemoryStore, RoutineStore, ThreadStore, dataDir } from './store'
 import { Opencode } from './opencode'
 import { JarvisMcp, Hub } from './mcp'
-import { WinBridge, hasNative } from './win'
+import { WinBridge } from './win'
 import { SpeechEngine, SpeechEvent } from './speech/engine'
 import { Tts, splitSentences, detectLang, speakable } from './tts'
 import { Overlay } from './overlay'
-import { XttsSidecar } from './xtts'
+import { F5Sidecar } from './f5'
+import { CannedVoiceLibrary, type CannedVoiceKind } from './canned-voice'
+import { resourcePath } from './paths'
+import { VramMonitor, type VramSnapshot } from './vram-guard'
 import { buildSystemExtra } from './agent-prompt'
 import { matchFast } from './fast-commands'
 import { pathsFor } from './models'
@@ -21,11 +23,22 @@ import {
   AckGuard,
   appendSpokenHistory,
   autoFollowupSeconds,
+  classifyFollowupUtterance,
+  followupSecondsFor,
+  inferExpectReply,
+  isBackchannel,
+  isIgnoreReply,
+  isPauseCommand,
+  isQuestionEcho,
+  isResumeCommand,
   isSpeechEcho,
   isStopCommand,
   resolvePostSpeechAction,
   shouldPlaySleepEarcon
 } from './dialog'
+import { SpeechQueue, wavMillis } from './speech-queue'
+import { runRoutine as executeRoutine } from './routine-runner'
+import { toolLabel as formatToolLabel } from './tool-labels'
 
 let idSeq = 0
 const uid = () => `x${Date.now().toString(36)}${(idSeq++).toString(36)}`
@@ -35,21 +48,6 @@ export interface PlayRequest {
   wav: Buffer
   fx: boolean
   volume: number
-}
-
-interface SpeechChunk {
-  text: string
-  lang: 'ru' | 'en'
-  voice: string
-  speed: number
-  fx: boolean
-  volume: number
-  ok: boolean
-  highlights: HighlightTarget[]
-  clearHighlights: boolean
-  epoch: number
-  wav?: Promise<Buffer>
-  done: () => void
 }
 
 /**
@@ -62,20 +60,23 @@ export class Assistant extends EventEmitter implements Hub {
   readonly routines = new RoutineStore()
   readonly threads = new ThreadStore()
   readonly win = new WinBridge()
-  /** the native helper serves requests concurrently, so one process does both jobs; the PowerShell fallback needs a second one */
-  readonly scanWin = hasNative() ? this.win : new WinBridge()
   readonly overlay = new Overlay()
   private grantedThreads = new Set<string>()
   readonly tmpDir = join(dataDir(), 'tmp')
   readonly speech: SpeechEngine
   readonly tts: Tts
-  readonly xtts = new XttsSidecar()
+  readonly f5 = new F5Sidecar()
+  private readonly cannedVoice = new CannedVoiceLibrary((file) => resourcePath('voice', 'canned', file))
+  private vramMonitor: VramMonitor
+  private voiceVramPaused = false
+  private loadingClipPlayedForBoot = false
+  private announceReadyOnLoad = false
+  private vramSampleTimer: NodeJS.Timeout | null = null
   readonly mcp: JarvisMcp
   opencode!: Opencode
 
   state: AssistantState = 'idle'
   private speakingDepth = 0
-  private speakAbort = { aborted: false }
   private playResolvers = new Map<string, () => void>()
   private askResolve: ((a: string) => void) | null = null
   private askId = ''
@@ -109,10 +110,7 @@ export class Assistant extends EventEmitter implements Hub {
   private ackCache = new Map<string, Buffer>()
   private lastAck = ''
   private lastAckAt = 0
-  private speechQueue: SpeechChunk[] = []
-  private speechDraining = false
-  private speechPlaying = false
-  private sayEpoch = 0
+  private speechQueue: SpeechQueue
   private askQueue: Promise<string> = Promise.resolve('')
   private askQuestion = ''
   private ackPreparing = false
@@ -122,6 +120,11 @@ export class Assistant extends EventEmitter implements Hub {
   private runningRoutine = false
   private lastSpokenText = ''
   private lastSpokenAt = 0
+  private lastExpectReply: ExpectReply = 'maybe'
+  private inSoftFollowup = false
+  private bargeDucked = false
+  private bargeDuckTimer: NodeJS.Timeout | null = null
+  private pendingInterruptedContext = ''
   private voiceLoadingSubtitle = false
   private voiceLoadingTimer: NodeJS.Timeout | null = null
 
@@ -129,18 +132,103 @@ export class Assistant extends EventEmitter implements Hub {
     super()
     const base = dataDir()
     this.speech = new SpeechEngine(base, () => this.settings())
+    this.speech.on('event', (e: SpeechEvent) => void this.onSpeech(e))
     this.tts = new Tts(
       { piperExe: pathsFor(base).piperExe, voice: (id) => pathsFor(base).voice(id) },
       join(this.tmpDir, 'tts'),
-      this.xtts
+      this.f5
     )
-    this.xtts.idleMinutes = this.settings().cloneIdleMinutes
-    this.xtts.on('state', (st) => {
+    this.f5.idleMinutes = this.settings().cloneIdleMinutes
+    this.vramMonitor = new VramMonitor({
+      isEnabled: () => this.settings().vramGuard !== false && this.isUsingF5Voice() && this.f5.available(),
+      shouldPoll: () => this.f5.state === 'ready' || this.f5.state === 'starting' || this.voiceVramPaused,
+      getState: () => ({ f5Loaded: this.f5.state === 'ready' || this.f5.state === 'starting', paused: this.voiceVramPaused }),
+      onAction: (action, snap) => {
+        if (action === 'unload') void this.unloadLocalVoiceForVram(snap)
+        else void this.reloadLocalVoice('auto')
+      }
+    })
+    this.f5.on('state', (st) => {
+      if (st === 'ready') {
+        this.loadingClipPlayedForBoot = false
+        this.voiceVramPaused = false
+        this.clearVoiceLoading()
+        this.emitStatus()
+        if (this.announceReadyOnLoad && !this.userSpeaking && this.speakingDepth === 0) {
+          this.announceReadyOnLoad = false
+          void this.playCanned('vram_on')
+        }
+        void this.prepareAcks()
+        return
+      }
+      if (st === 'off') this.loadingClipPlayedForBoot = false
       this.emitStatus()
-      if (st === 'ready' || st === 'error') this.clearVoiceLoading()
-      if (st === 'ready') void this.prepareAcks()
+      if (st === 'error') this.clearVoiceLoading()
     })
     this.mcp = new JarvisMcp(this)
+    this.speechQueue = new SpeechQueue({
+      tts: this.tts,
+      f5: this.f5,
+      uid,
+      showVoiceLoading: (lang) => this.showVoiceLoading(lang),
+      clearVoiceLoading: () => this.clearVoiceLoading(),
+      onSubtitle: (t) => {
+        this.voiceLoadingSubtitle = false
+        this.emit('subtitle', t)
+      },
+      onShowHighlights: (targets) => void this.overlay.show(targets),
+      onClearHighlights: () => this.overlay.clear(),
+      onSpoken: (t) => {
+        this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, t)
+        this.lastSpokenAt = Date.now()
+      },
+      onPlay: (wav, fx, volume) => this.play({ id: uid(), wav, fx, volume }),
+      onPausePlayback: () => {
+        this.emit('pausePlayback')
+        for (const [, r] of this.playResolvers) r()
+        this.playResolvers.clear()
+      },
+      onResumePlayback: (id) =>
+        new Promise<void>((resolve) => {
+          this.playResolvers.set(id, resolve)
+          this.emit('resumePlayback', id)
+        }),
+      onDuckPlayback: (gain) => this.emit('duckPlayback', gain),
+      onMuteWait: (id, ms) =>
+        new Promise<void>((r) => {
+          const t = setTimeout(() => {
+            this.playResolvers.delete(id)
+            r()
+          }, ms)
+          this.playResolvers.set(id, () => {
+            clearTimeout(t)
+            r()
+          })
+        }),
+      onDrainStart: () => {
+        this.speakingDepth++
+        this.speech.speaking(true)
+        this.setState('speaking')
+      },
+      onDrainEnd: (spokeAny, interrupted, paused) => {
+        this.speakingDepth = Math.max(0, this.speakingDepth - 1)
+        this.lastSpeechAt = Date.now()
+        if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
+        if (this.speakingDepth === 0) {
+          this.setBargeDuck(false)
+          this.speech.speaking(false)
+          if (paused) return
+          this.emit('subtitle', '')
+          if (this.state === 'speaking') {
+            const next = resolvePostSpeechAction(this.followupContext(interrupted))
+            if (next === 'ask-listening') this.setState('listening')
+            else if (next === 'thinking') this.setState('thinking')
+            else if (next === 'followup') this.openFollowup()
+            else this.setState('idle')
+          }
+        }
+      }
+    })
   }
 
   // ---------------------------------------------------------------- Hub
@@ -222,7 +310,6 @@ export class Assistant extends EventEmitter implements Hub {
     })
     this.watchdog = setInterval(() => this.checkWatchdog(), 5000)
 
-    this.speech.on('event', (e: SpeechEvent) => void this.onSpeech(e))
     this.speech.start()
     void this.opencode.start()
     this.prewarmVoices()
@@ -230,18 +317,142 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   activateCloneIfOffered(): Settings | null {
-    if (!this.xtts.available() || this.settings().cloneOffered) return null
-    if (this.xtts.isCudaReady()) {
-      return this.settingsStore.set({ cloneOffered: true, voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' })
+    if (!this.f5.available() || this.settings().cloneOffered) return null
+    if (this.f5.isCudaReady()) {
+      return this.settingsStore.set({ cloneOffered: true, voiceRu: 'f5:jarvis', voiceEn: 'jarvis-high' })
     }
     return this.settingsStore.set({ cloneOffered: true })
   }
 
   prewarmVoices() {
     const s = this.settings()
-    for (const v of new Set([s.voiceRu, s.voiceEn])) this.tts.warm(v)
+    if (!s.voiceEnabled) {
+      if (this.f5.state !== 'off') this.f5.stop()
+      this.vramMonitor.sync()
+      return
+    }
+    for (const v of new Set([s.voiceRu, s.voiceEn])) {
+      if (this.voiceVramPaused && this.tts.isF5Voice(v)) continue
+      this.tts.warm(v)
+    }
     void this.prepareAcks()
-    if (!s.voiceRu.startsWith('xtts:') && !s.voiceEn.startsWith('xtts:') && this.xtts.state !== 'off') this.xtts.stop()
+    if (!this.tts.isF5Voice(s.voiceRu) && !this.tts.isF5Voice(s.voiceEn) && this.f5.state !== 'off') this.f5.stop()
+    this.vramMonitor.sync()
+  }
+
+  private isUsingF5Voice(): boolean {
+    const s = this.settings()
+    return s.voiceEnabled && (this.tts.isF5Voice(s.voiceRu) || this.tts.isF5Voice(s.voiceEn))
+  }
+
+  syncVramGuard() {
+    this.vramMonitor.sync()
+    this.emitStatus()
+  }
+
+  private async playCanned(kind: CannedVoiceKind, opts: { subtitle?: boolean } = {}): Promise<boolean> {
+    const s = this.settings()
+    if (!s.voiceEnabled) return false
+    const clip = this.cannedVoice.pick(kind)
+    if (!clip) return false
+    const playId = uid()
+    let playTimeout: NodeJS.Timeout | null = null
+    this.speakingDepth++
+    this.speech.speaking(true)
+    if (opts.subtitle !== false) {
+      this.voiceLoadingSubtitle = false
+      this.emit('subtitle', clip.text)
+    }
+    try {
+      await Promise.race([
+        this.play({ id: playId, wav: clip.wav, fx: s.voiceFx, volume: s.voiceVolume }),
+        new Promise<void>((r) => {
+          playTimeout = setTimeout(r, wavMillis(clip.wav) + 4000)
+        })
+      ])
+      return true
+    } catch {
+      return false
+    } finally {
+      if (playTimeout) clearTimeout(playTimeout)
+      this.speakingDepth = Math.max(0, this.speakingDepth - 1)
+      if (this.speakingDepth === 0) {
+        this.speech.speaking(false)
+        if (opts.subtitle !== false) this.emit('subtitle', '')
+      }
+    }
+  }
+
+  async unloadLocalVoiceForVram(snap?: VramSnapshot): Promise<string> {
+    if (this.voiceVramPaused && this.f5.state === 'off') return 'voice already unloaded'
+    this.voiceVramPaused = true
+    this.announceReadyOnLoad = false
+    this.loadingClipPlayedForBoot = false
+    this.emitStatus()
+    const usedBeforeMB = snap?.usedMB ?? this.vramMonitor.latest?.usedMB ?? 0
+    const ru = this.lastLang === 'ru'
+    const pct = snap && snap.totalMB > 0 ? Math.round((snap.usedMB / snap.totalMB) * 100) : 0
+    const msg = snap
+      ? ru
+        ? `🎮 Видеопамять заполнена (${pct}%) — выгружаю голос, пока отвечу текстом.`
+        : `🎮 GPU memory is nearly full (${pct}%) — unloading voice and switching to text for now.`
+      : ru
+        ? '🎮 Выгружаю локальный голос, чтобы освободить видеопамять. Пока отвечу текстом.'
+        : '🎮 Unloading local voice to free GPU memory. Replying in text for now.'
+    this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
+
+    const waitEnd = Date.now() + 4000
+    while (this.speakingDepth > 0 && Date.now() < waitEnd) {
+      await new Promise((r) => setTimeout(r, 150))
+    }
+    if (this.speakingDepth === 0) {
+      await this.playCanned('vram_off')
+    }
+    this.f5.stop()
+    if (this.vramSampleTimer) clearTimeout(this.vramSampleTimer)
+    if (usedBeforeMB > 0) {
+      this.vramSampleTimer = setTimeout(() => {
+        this.vramSampleTimer = null
+        void this.vramMonitor.sampleNow().then((after) => {
+          if (after) this.vramMonitor.policy.recordFreed(usedBeforeMB, after.usedMB)
+        })
+      }, 4000)
+    }
+    return 'local voice unloaded to free GPU VRAM'
+  }
+
+  async reloadLocalVoice(source: 'ui' | 'voice' | 'auto' | 'agent'): Promise<string> {
+    if (!this.isUsingF5Voice() || !this.f5.available()) return 'local F5 voice is not active'
+    this.voiceVramPaused = false
+    this.announceReadyOnLoad = true
+    if (source !== 'auto') this.vramMonitor.policy.grantManualGrace()
+    this.vramMonitor.sync()
+    this.emitStatus()
+    const ru = this.lastLang === 'ru'
+    if (this.f5.state === 'ready') {
+      this.announceReadyOnLoad = false
+      void this.playCanned('vram_on')
+      return 'local voice is already ready'
+    }
+    const msg =
+      source === 'auto'
+        ? ru
+          ? '🔊 Видеопамять освободилась — загружаю голос обратно…'
+          : '🔊 GPU memory cleared — reloading local voice…'
+        : ru
+          ? '🔊 Загружаю локальный голос обратно…'
+          : '🔊 Reloading local voice…'
+    this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
+    if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
+    if (!this.loadingClipPlayedForBoot) {
+      this.loadingClipPlayedForBoot = true
+      void this.playCanned('loading')
+    }
+    return 'reloading local voice'
+  }
+
+  controlVoiceEngine(action: 'reload' | 'unload'): Promise<string> {
+    return action === 'reload' ? this.reloadLocalVoice('agent') : this.unloadLocalVoiceForVram(undefined)
   }
 
   // ---------------------------------------------------------------- status/state
@@ -260,7 +471,8 @@ export class Assistant extends EventEmitter implements Hub {
       speech: miss.length ? 'missing-models' : this.speech.ready ? 'ready' : 'loading',
       tts: this.tts.available(s.voiceEn) || this.tts.available(s.voiceRu) ? 'ready' : 'missing-voice',
       listeningForWake: this.speech.ready && s.wakeEnabled,
-      clone: this.xtts.state,
+      clone: this.f5.state,
+      voiceVramPaused: this.voiceVramPaused || undefined,
       message: this.bannerMessage || undefined,
       activity: this.activity || undefined,
       steps: this.liveSteps.length ? this.liveSteps : undefined,
@@ -295,18 +507,31 @@ export class Assistant extends EventEmitter implements Hub {
         this.emit('partial', e.text)
         break
       case 'debug':
-        if (e.gateHit || e.giga) console.log(`[speech] asr giga=${JSON.stringify(e.giga)} partial=${JSON.stringify(e.partial)} gateHit=${!!e.gateHit}`)
+        if (e.partial?.startsWith('[smart-turn]')) console.log(e.partial)
+        else if (e.gateHit || e.giga) console.log(`[speech] asr giga=${JSON.stringify(e.giga)} partial=${JSON.stringify(e.partial)} gateHit=${!!e.gateHit}`)
         break
       case 'wake':
         console.log('[speech] wake:', JSON.stringify(e.text))
         void this.opencode.wake() // the agent may be unloaded while idle: start it while the user is still talking
         this.onWake()
         break
+      case 'bargeStart':
+        if (this.speakingDepth === 0 || this.askResolve) break
+        if (!e.isWake && !e.isControl && isSpeechEcho(e.text, this.lastSpokenText, 0)) break
+        console.log('[barge] ducking on:', JSON.stringify(e.text), `wake=${e.isWake} ctrl=${e.isControl}`)
+        this.setBargeDuck(true)
+        break
+      case 'bargeCancel':
+        this.setBargeDuck(false)
+        break
       case 'wakeRejected':
         console.log('[speech] wake rejected:', JSON.stringify(e.text))
-        this.backToRest()
+        this.setBargeDuck(false)
+        if (!e.bargeIn || this.speakingDepth === 0) this.backToRest()
         break
       case 'noResult':
+        this.setBargeDuck(false)
+        if (e.bargeIn && this.speakingDepth > 0) break
         if (this.state !== 'idle') console.log(`[speech] noResult (state=${this.state}, cmd=${this.commandListening})`)
         this.backToRest()
         break
@@ -327,13 +552,14 @@ export class Assistant extends EventEmitter implements Hub {
           const quiet = this.silentFollowup
           this.silentFollowup = false
           console.log(`[speech] mode->wake (timedOut=${!!e.timedOut}, silent=${quiet}) -> idle`)
+          if (this.speakingDepth === 0) this.emit('subtitle', '')
           this.setState('idle')
           if (shouldPlaySleepEarcon(!!e.timedOut, quiet)) this.emit('earcon', 'sleep')
         }
         break
       case 'transcript':
-        console.log(`[speech] transcript text=${JSON.stringify(e.text)} raw=${JSON.stringify(e.raw)} viaWake=${e.viaWake} lang=${e.lang} (${e.ms}ms)`)
-        await this.onTranscript(e.text, e.lang, e.viaWake)
+        console.log(`[speech] transcript text=${JSON.stringify(e.text)} raw=${JSON.stringify(e.raw)} viaWake=${e.viaWake} bargeIn=${!!e.bargeIn} lang=${e.lang} (${e.ms}ms)`)
+        await this.onTranscript(e.text, e.lang, e.viaWake, !!e.bargeIn)
         break
     }
   }
@@ -386,24 +612,8 @@ export class Assistant extends EventEmitter implements Hub {
       ...Assistant.TIME_ACK.day.ru,
       ...Assistant.TIME_ACK.day.en,
       ...Assistant.TIME_ACK.evening.ru,
-      ...Assistant.TIME_ACK.evening.en,
-      ...Assistant.REAL_ACK
+      ...Assistant.TIME_ACK.evening.en
     ]
-  }
-  /** Real lines from the Jarvis recordings (matched by transcript) — instant and authentic when the cloned voice is on. */
-  private static readonly REAL_ACK = ['да сэр', 'к вашим услугам сэр', 'всегда к вашим услугам сэр', 'как пожелаете']
-
-  private realAckClips(): { text: string; path: string }[] {
-    try {
-      const refs = this.xtts.paths().refs
-      const meta = JSON.parse(readFileSync(join(refs, 'metadata.json'), 'utf8')) as { file: string; text: string }[]
-      return meta
-        .filter((m) => Assistant.REAL_ACK.includes(normalize(m.text)))
-        .map((m) => ({ text: m.text, path: join(refs, m.file) }))
-        .filter((m) => existsSync(m.path))
-    } catch {
-      return []
-    }
   }
 
   private showVoiceLoading(lang: 'ru' | 'en') {
@@ -451,8 +661,7 @@ export class Assistant extends EventEmitter implements Hub {
       for (const lang of langs) {
         const voice = lang === 'ru' ? s.voiceRu : s.voiceEn
         if (!this.tts.available(voice)) continue
-        if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') continue
-        if (lang === 'ru' && voice.startsWith('xtts:') && this.realAckClips().length) continue // real clips are used instead
+        if (this.tts.isF5Voice(voice) && this.f5.state !== 'ready') continue
         for (const line of [...Assistant.TIME_ACK[period][lang], ...Assistant.ACK[lang]]) {
           const key = `${voice}|${line}`
           if (this.ackCache.has(key)) continue
@@ -489,15 +698,66 @@ export class Assistant extends EventEmitter implements Hub {
       pendingConfirms: this.pendingConfirms.size,
       hasControlPrompt: !!this.controlPrompt,
       followupSeconds: this.settings().followupSeconds,
+      expectReply: this.lastExpectReply,
       interrupted
     }
   }
 
+  private setBargeDuck(duck: boolean) {
+    if (this.bargeDuckTimer) {
+      clearTimeout(this.bargeDuckTimer)
+      this.bargeDuckTimer = null
+    }
+    if (duck) {
+      if (!this.bargeDucked) {
+        this.bargeDucked = true
+        this.emit('duckPlayback', 0.1)
+      }
+      this.bargeDuckTimer = setTimeout(() => this.setBargeDuck(false), 5000)
+      return
+    }
+    if (this.bargeDucked) {
+      this.bargeDucked = false
+      this.emit('duckPlayback', 1)
+    }
+  }
+
+  private pauseSpeaking(withWakeEarcon = false) {
+    const ru = this.lastLang === 'ru'
+    this.setBargeDuck(false)
+    if (!this.speechQueue.pause(this.lastExpectReply)) return
+    this.silentFollowup = true
+    this.inSoftFollowup = false
+    this.commandListening = true
+    this.speech.listenFor(Math.max(this.settings().followupSeconds, 8))
+    this.setState('listening')
+    this.emit('subtitle', ru ? 'На паузе — скажите «продолжай»' : 'Paused — say "continue"')
+    if (withWakeEarcon) this.emit('wake')
+  }
+
+  private resumeSpeaking(): boolean {
+    if (!this.speechQueue.hasPaused()) return false
+    this.silentFollowup = false
+    this.inSoftFollowup = false
+    this.commandListening = false
+    this.speech.cancelListen()
+    this.setBargeDuck(false)
+    return this.speechQueue.resume()
+  }
+
   private openFollowup() {
     if (this.commandListening && this.state === 'listening') return
+    const secs = followupSecondsFor(this.lastExpectReply, this.settings().followupSeconds)
+    console.log(`[dialog] followup expect=${this.lastExpectReply} secs=${secs}`)
+    if (secs <= 0) {
+      this.inSoftFollowup = false
+      this.setState('idle')
+      return
+    }
+    this.inSoftFollowup = this.lastExpectReply === 'maybe'
     this.silentFollowup = true
     this.commandListening = true
-    this.speech.listenFor(autoFollowupSeconds(this.settings().followupSeconds))
+    this.speech.listenFor(secs)
     this.setState('listening')
   }
 
@@ -524,13 +784,7 @@ export class Assistant extends EventEmitter implements Hub {
     let started = false
     let playTimeout: NodeJS.Timeout | null = null
     try {
-      const real = lang === 'ru' && voice.startsWith('xtts:') ? this.realAckClips() : []
-      if (real.length) {
-        const pool = real.filter((r) => r.text !== this.lastAck)
-        const pick = pool[Math.floor(Math.random() * pool.length)] ?? real[0]
-        wav = readFileSync(pick.path)
-        label = pick.text
-      } else if (this.tts.available(voice)) {
+      if (this.tts.available(voice)) {
         const period = Assistant.dayPeriod()
         const longPause = !this.lastAckAt || Date.now() - this.lastAckAt > 20 * 60_000
         const useGreeting = longPause || Math.random() < 0.35
@@ -539,7 +793,7 @@ export class Assistant extends EventEmitter implements Hub {
         const line = lines[Math.floor(Math.random() * lines.length)] ?? source[0]
         wav = this.ackCache.get(`${voice}|${line}`)
         if (!wav) {
-          if (voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+          if (this.tts.isF5Voice(voice) && this.f5.state !== 'ready') {
             this.showVoiceLoading(lang)
             return
           }
@@ -597,8 +851,31 @@ export class Assistant extends EventEmitter implements Hub {
     this.setState('listening')
   }
 
-  private async onTranscript(text: string, lang: string, viaWake = false) {
+  private async onTranscript(text: string, lang: string, viaWake = false, bargeIn = false) {
     text = text.trim()
+    if (bargeIn) {
+      this.setBargeDuck(false)
+      if (!viaWake && isSpeechEcho(text, this.lastSpokenText, 0)) {
+        console.log('[barge] echo ignored:', JSON.stringify(text))
+        return
+      }
+      if (!viaWake && isBackchannel(text)) {
+        console.log('[barge] backchannel ignored:', JSON.stringify(text))
+        return
+      }
+      if (isStopCommand(text)) {
+        await this.abortTask()
+        return
+      }
+      if (isPauseCommand(text) || (viaWake && text.length < 2)) {
+        this.pauseSpeaking(viaWake)
+        return
+      }
+      this.pendingInterruptedContext = this.lastSpokenText.slice(-180)
+      if (this.speakingDepth > 0) this.stopSpeaking()
+      await this.handleCommand(text, 'voice', lang, viaWake)
+      return
+    }
     if (!this.askResolve && this.isAckEcho(text)) {
       // Jarvis heard his own "Yes, sir" through the speakers — not a command
       this.commandListening = true
@@ -626,6 +903,10 @@ export class Assistant extends EventEmitter implements Hub {
       return
     }
     this.commandListening = false
+    if (viaWake && this.speechQueue.hasPaused() && isResumeCommand(text)) {
+      this.resumeSpeaking()
+      return
+    }
     if (!text || text.length < 2) {
       // only the wake word was said — keep listening for the actual command, and confirm out loud that we heard it
       this.commandListening = true
@@ -634,20 +915,58 @@ export class Assistant extends EventEmitter implements Hub {
       if (viaWake) void this.ack(lang)
       return
     }
+    if (!viaWake) {
+      const intent = classifyFollowupUtterance(text, this.lastExpectReply, this.speechQueue.hasPaused())
+      if (intent === 'resume') {
+        this.resumeSpeaking()
+        return
+      }
+      if (intent === 'thanks' || intent === 'farewell') {
+        this.inSoftFollowup = false
+        this.lastWasVoice = true
+        this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
+        this.emit('chat', { id: uid(), kind: 'user', text, at: Date.now(), via: 'voice' } satisfies ChatItem)
+        const ru = this.lastLang === 'ru'
+        const reply =
+          intent === 'thanks'
+            ? ru
+              ? Math.random() < 0.5 ? 'Всегда к вашим услугам, сэр.' : 'Рад помочь, сэр.'
+              : Math.random() < 0.5 ? 'Always at your service, sir.' : 'My pleasure, sir.'
+            : ru
+              ? /ночи/i.test(text) ? 'Доброй ночи, сэр.' : 'До встречи, сэр.'
+              : /night/i.test(text) ? 'Good night, sir.' : 'Goodbye, sir.'
+        void this.say(reply, [], { expectReply: 'no' })
+        return
+      }
+      if (intent === 'silent-close') {
+        console.log('[dialog] closed on ack:', JSON.stringify(text))
+        this.inSoftFollowup = false
+        this.speechQueue.clearPaused()
+        this.speech.cancelListen()
+        this.setState('idle')
+        return
+      }
+    }
     if (viaWake && this.settings().wakeAck === 'always') void this.ack(lang)
-    await this.handleCommand(text, 'voice', lang)
+    await this.handleCommand(text, 'voice', lang, viaWake)
   }
 
   /** Entry point for anything the user says or types. */
-  async handleCommand(text: string, via: 'voice' | 'text', lang = '') {
+  async handleCommand(text: string, via: 'voice' | 'text', lang = '', viaWake = false) {
     this.silentFollowup = false
+    const softFollowup = via === 'voice' && !viaWake && this.inSoftFollowup
+    const interruptedContext = this.pendingInterruptedContext
+    this.inSoftFollowup = false
+    this.pendingInterruptedContext = ''
     this.lastSpokenText = ''
     this.turnErrored = false
     this.lastWasVoice = via === 'voice'
     this.lastLang = lang === 'ru' || /[а-яё]/i.test(text) ? 'ru' : 'en'
+    this.speechQueue.clearPaused()
     if (this.settings().wakeAck !== 'always') this.ackGuard.interrupt()
     if (this.speakingDepth > 0) this.stopSpeaking()
-    if (this.opencode.isBusy) {
+    const supersededTask = this.opencode.isBusy
+    if (supersededTask) {
       this.mcp.computer.cancel() // a new request supersedes the running one: drop any queued clicks/keys
       await this.opencode.abort()
     }
@@ -657,10 +976,16 @@ export class Assistant extends EventEmitter implements Hub {
 
     const curS = this.settings()
     const targetVoice = this.lastLang === 'ru' ? curS.voiceRu : curS.voiceEn
-    if (curS.voiceEnabled && targetVoice.startsWith('xtts:') && this.xtts.state !== 'ready') {
+    if (curS.voiceEnabled && this.tts.isF5Voice(targetVoice) && this.f5.state !== 'ready' && !this.voiceVramPaused) {
+      if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
       const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
       this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
       this.showVoiceLoading(this.lastLang)
+      if (!this.loadingClipPlayedForBoot) {
+        this.loadingClipPlayedForBoot = true
+        this.announceReadyOnLoad = true
+        void this.playCanned('loading', { subtitle: false })
+      }
     }
 
     if (isStopCommand(text)) {
@@ -683,15 +1008,19 @@ export class Assistant extends EventEmitter implements Hub {
       return
     }
 
-    // instant commands (volume, media keys, desktop) never wait for the model
+    // instant commands (volume, media keys, desktop, voice engine) never wait for the model
     const fast = matchFast(text)
     if (fast) {
+      if (fast.kind === 'voice') {
+        void this.controlVoiceEngine(fast.action as 'reload' | 'unload')
+        return
+      }
       try {
         if (fast.kind === 'volume') await this.win.call('volume', { action: fast.action, level: fast.level, step: fast.step })
         else if (fast.kind === 'media') await this.win.call('keys', { keys: { play_pause: 'playpause', next: 'nexttrack', previous: 'prevtrack' }[fast.action] })
         else await this.win.call('desktop', { action: fast.action })
         this.emit('chat', { id: uid(), kind: 'system', text: '⚡ ' + fast.say[this.lastLang === 'ru' ? 0 : 1], at: Date.now() } satisfies ChatItem)
-        if (via === 'voice' && fast.kind !== 'media') void this.say(fast.say[this.lastLang === 'ru' ? 0 : 1])
+        if (via === 'voice' && fast.kind !== 'media') void this.say(fast.say[this.lastLang === 'ru' ? 0 : 1], [], { expectReply: 'no', isFastCommand: true })
         return
       } catch (e: any) {
         console.warn('[fast] failed, falling back to the agent:', e?.message || e)
@@ -726,7 +1055,10 @@ export class Assistant extends EventEmitter implements Hub {
         vision: this.isVision(),
         time: new Date().toLocaleString('en-GB', { dateStyle: 'full', timeStyle: 'short' }),
         custom: s.customSystemPrompt,
-        connectors: (s.connectors ?? []).filter((c) => c.enabled).map((c) => c.id)
+        connectors: (s.connectors ?? []).filter((c) => c.enabled).map((c) => c.id),
+        interruptedContext: interruptedContext || undefined,
+        supersededTask: supersededTask || undefined,
+        softFollowup: softFollowup || undefined
       })
       this.nudges = 0
       this.lastSystem = system
@@ -833,6 +1165,13 @@ export class Assistant extends EventEmitter implements Hub {
 
   private async onTurnEnd() {
     if (this.opencode?.aborted) this.followupSuppressed = true
+    if (!this.sayCalledThisTurn && isIgnoreReply(this.lastAssistantText)) {
+      console.log('[dialog] passive follow-up ignored by LLM')
+      this.followupSuppressed = true
+      this.inSoftFollowup = false
+      if (this.speakingDepth === 0) this.setState('idle')
+      return
+    }
     // Weaker models sometimes forget to call jarvis_say — speak the response so voice requests aren't truncated.
     if (!this.followupSuppressed && this.lastWasVoice && !this.sayCalledThisTurn && this.lastAssistantText.trim()) {
       const gist = this.lastAssistantText
@@ -858,149 +1197,43 @@ export class Assistant extends EventEmitter implements Hub {
    * Continuous sentence-level speech pipeline: callers (jarvis_say) return immediately while sentences stream and
    * prefetch across both long single-call texts and back-to-back jarvis_say calls with zero gaps or thinking flicker.
    */
-  say(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean } = {}): Promise<void> {
+  say(text: string, highlights: HighlightTarget[] = [], opts: { silent?: boolean; expectReply?: ExpectReply; isFastCommand?: boolean } = {}): Promise<void> {
     if (!opts.silent) this.sayCalledThisTurn = true
     const clean = speakable(text)
     if (!clean || !/[\p{L}\p{N}]/u.test(clean)) return Promise.resolve()
     const sentences = splitSentences(clean)
     if (!sentences.length) return Promise.resolve()
+    if (!opts.silent || opts.expectReply !== undefined) {
+      this.lastExpectReply = inferExpectReply(clean, opts.expectReply, opts.isFastCommand)
+      console.log(`[dialog] say expect=${this.lastExpectReply} explicit=${opts.expectReply ?? 'auto'}`)
+    }
 
     const s = this.settings()
     const lang = detectLang(clean)
     let voice = lang === 'ru' ? s.voiceRu : s.voiceEn
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
     if (!this.tts.available(voice)) voice = lang === 'ru' ? 'jarvis-high' : 'ru_RU-jarvis-medium'
-    const ok = s.voiceEnabled && this.tts.available(voice)
-    const fx = s.voiceFx
-    const epoch = this.sayEpoch
-
     this.lastSpeechAt = Date.now()
     this.emit('chat', { id: uid(), kind: 'say', text: clean, at: Date.now() } satisfies ChatItem)
 
-    return new Promise<void>((resolve) => {
-      for (let i = 0; i < sentences.length; i++) {
-        this.speechQueue.push({
-          text: sentences[i],
-          lang,
-          voice,
-          speed: s.voiceSpeed,
-          fx,
-          volume: s.voiceVolume,
-          ok,
-          highlights: i === 0 ? highlights : [],
-          clearHighlights: i === sentences.length - 1 && highlights.length > 0,
-          epoch,
-          done: i === sentences.length - 1 ? resolve : () => {}
-        })
+    if (this.tts.isF5Voice(voice) && (this.voiceVramPaused || this.f5.state !== 'ready')) {
+      if (!this.voiceVramPaused && this.f5.state === 'off' && s.voiceEnabled) {
+        void this.f5.ensure().catch(() => {})
       }
-      if (!this.speechDraining) void this.drainSpeechQueue()
-      else if (this.speechPlaying) this.prefetchNext()
+      return Promise.resolve()
+    }
+
+    const ok = s.voiceEnabled && this.tts.available(voice)
+
+    return this.speechQueue.enqueue(sentences, {
+      lang,
+      voice,
+      speed: s.voiceSpeed,
+      fx: s.voiceFx,
+      volume: s.voiceVolume,
+      ok,
+      highlights
     })
-  }
-
-  private async synthChunk(chunk: SpeechChunk): Promise<Buffer> {
-    // Never fall back to Piper while Jarvis's main voice is loading
-    if (chunk.voice.startsWith('xtts:') && this.xtts.state !== 'ready') {
-      this.showVoiceLoading(chunk.lang)
-      try {
-        await this.xtts.ensure()
-        this.clearVoiceLoading()
-      } catch (e) {
-        this.clearVoiceLoading()
-        console.warn('[tts] cloned voice failed to start:', (e as Error).message)
-        const fallback = chunk.lang === 'ru' ? 'ru_RU-jarvis-medium' : 'jarvis-high'
-        if (this.tts.available(fallback)) {
-          return this.tts.synth(chunk.text, fallback, chunk.speed, chunk.lang)
-        }
-        throw e
-      }
-    }
-    return this.tts.synth(chunk.text, chunk.voice, chunk.speed, chunk.lang)
-  }
-
-  private prefetchNext() {
-    const next = this.speechQueue[0]
-    if (!next || !next.ok || next.wav || next.epoch !== this.sayEpoch) return
-    next.wav = this.synthChunk(next)
-    next.wav.catch(() => {}) // prevent unhandled rejection if aborted before await
-  }
-
-  private async drainSpeechQueue() {
-    const startEpoch = this.sayEpoch
-    let spokeAny = false
-    this.speechDraining = true
-    this.speakingDepth++
-    this.speech.speaking(true)
-    this.setState('speaking')
-    try {
-      while (this.speechQueue.length > 0) {
-        const cur = this.speechQueue.shift()!
-        if (cur.epoch !== this.sayEpoch) {
-          cur.done()
-          continue
-        }
-        try {
-          if (cur.highlights.length) void this.overlay.show(cur.highlights)
-          if (!cur.ok) {
-            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
-            this.lastSpokenAt = Date.now()
-            spokeAny = true
-            this.voiceLoadingSubtitle = false
-            this.emit('subtitle', cur.text)
-            const ms = Math.min(6000, 700 + cur.text.length * 55)
-            await new Promise<void>((r) => {
-              const id = 'mute-' + uid()
-              const t = setTimeout(() => {
-                this.playResolvers.delete(id)
-                r()
-              }, ms)
-              this.playResolvers.set(id, () => {
-                clearTimeout(t)
-                r()
-              })
-            })
-          } else {
-            const wav = await (cur.wav ?? this.synthChunk(cur))
-            if (cur.epoch !== this.sayEpoch) continue
-            this.lastSpokenText = appendSpokenHistory(this.lastSpokenText, cur.text)
-            this.lastSpokenAt = Date.now()
-            spokeAny = true
-            this.speechPlaying = true
-            this.prefetchNext()
-            this.voiceLoadingSubtitle = false
-            this.emit('subtitle', cur.text)
-            await Promise.race([
-              this.play({ id: uid(), wav, fx: cur.fx, volume: cur.volume }),
-              new Promise((r) => setTimeout(r, wavMillis(wav) + 8000)) // audio host never reported back
-            ])
-            this.speechPlaying = false
-          }
-          if (cur.clearHighlights) setTimeout(() => this.overlay.clear(), 500)
-        } catch (e) {
-          this.speechPlaying = false
-          console.error('[tts] failed', e)
-        } finally {
-          cur.done()
-        }
-      }
-    } finally {
-      this.speechPlaying = false
-      this.speechDraining = false
-      this.speakingDepth = Math.max(0, this.speakingDepth - 1)
-      this.lastSpeechAt = Date.now()
-      if (spokeAny) this.lastSpokenAt = this.lastSpeechAt
-      if (this.speakingDepth === 0) {
-        this.speech.speaking(false)
-        this.emit('subtitle', '')
-        if (this.state === 'speaking') {
-          const next = resolvePostSpeechAction(this.followupContext(this.sayEpoch !== startEpoch))
-          if (next === 'ask-listening') this.setState('listening')
-          else if (next === 'thinking') this.setState('thinking')
-          else if (next === 'followup') this.openFollowup()
-          else this.setState('idle')
-        }
-      }
-    }
   }
 
   private play(req: PlayRequest) {
@@ -1030,10 +1263,9 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   stopSpeaking() {
+    this.setBargeDuck(false)
     this.ackGuard.interrupt()
-    this.sayEpoch++ // also cancels lines that are still queued
-    this.speakAbort.aborted = true
-    for (const c of this.speechQueue.splice(0)) c.done()
+    this.speechQueue.cancel()
     this.emit('stopPlayback')
     for (const [, r] of this.playResolvers) r()
     this.playResolvers.clear()
@@ -1093,12 +1325,8 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** True when a transcript is just the microphone picking up Jarvis reading the question aloud. */
   private isQuestionEcho(text: string): boolean {
-    if (!this.askQuestion || this.speakingDepth === 0) return false
-    const qt = new Set(normalize(this.askQuestion).split(' '))
-    const tt = normalize(text).split(' ').filter(Boolean)
-    if (!tt.length) return true
-    const hits = tt.filter((w) => qt.has(w) || [...qt].some((q) => q.length > 3 && w.length > 3 && phraseScore(w, q) > 0.8)).length
-    return hits / tt.length >= 0.6
+    const elapsedMs = this.speakingDepth > 0 ? 0 : Date.now() - this.lastSpokenAt
+    return isQuestionEcho(text, this.askQuestion, elapsedMs)
   }
 
   private resolveAsk(a: string) {
@@ -1152,7 +1380,7 @@ export class Assistant extends EventEmitter implements Hub {
         const ans = await this.ask(q, opts, 20)
         const ok = /^(да|разреш|давай|ок|окей|конечно|валяй|можно|yes|yeah|allow|ok|okay|sure|go|do it|proceed)/i.test(ans.trim())
         if (ok) this.grantedThreads.add(tid)
-        if (!ok) void this.say(ru ? 'Понял, управление отклонено.' : 'Understood, control declined.')
+        if (!ok) void this.say(ru ? 'Понял, управление отклонено.' : 'Understood, control declined.', [], { expectReply: 'no' })
         return ok
       })()
     }
@@ -1221,7 +1449,7 @@ export class Assistant extends EventEmitter implements Hub {
         // the model forgot to talk during a long task: say something short ourselves
         const quiet = Date.now() - this.lastSpeechAt
         if (this.lastWasVoice && this.speakingDepth === 0 && !this.askResolve && quiet > 16000 && this.opencode.isBusy) {
-          void this.say(this.toolLabel(name, t, true))
+          void this.say(this.toolLabel(name, t, true), [], { silent: true })
         }
       }
     } else if (this.opencode.isBusy) {
@@ -1233,81 +1461,7 @@ export class Assistant extends EventEmitter implements Hub {
 
   /** Human-readable "what I'm doing right now" line built from the tool and its real arguments. */
   private toolLabel(name: string, t: ToolEvent, spoken = false): string {
-    const ru = this.lastLang === 'ru'
-    const i: any = t.input || {}
-    const clip = (v: unknown, n = 40) => {
-      const x = String(v ?? '').replace(/\s+/g, ' ').trim()
-      return x.length > n ? x.slice(0, n - 1) + '…' : x
-    }
-    const host = (u: unknown) => {
-      try {
-        return new URL(String(u)).host.replace(/^www\./, '')
-      } catch {
-        return clip(u, 40)
-      }
-    }
-    const app = i.app ? clip(i.app, 28) : ''
-    const q = (ru: string, en: string, arg?: string) => [arg ? `${ru}: ${arg}` : ru, arg ? `${en}: ${arg}` : en] as [string, string]
-    const map: Record<string, [string, string]> = {
-      screen: ['Читаю экран', 'Reading the screen'],
-      screenshot: ['Смотрю на экран', 'Looking at the screen'],
-      ask_screen: q('Разглядываю экран', 'Studying the screen', clip(i.question, 40)),
-      windows: ['Проверяю открытые окна', 'Checking open windows'],
-      focus_window: q('Переключаюсь на окно', 'Switching to window', clip(i.title || i.name || i.app, 30)),
-      list_apps: ['Смотрю запущенные приложения', 'Listing running apps'],
-      get_app_state: app ? [`Изучаю окно «${app}»`, `Inspecting “${app}”`] : ['Изучаю окно приложения', 'Inspecting the app window'],
-      click: i.element_index != null ? [`Нажимаю элемент №${i.element_index}${app ? ` в «${app}»` : ''}`, `Clicking element #${i.element_index}${app ? ` in “${app}”` : ''}`] : ['Нажимаю на экране', 'Clicking on screen'],
-      click_text: q('Нажимаю', 'Clicking', i.text ? `«${clip(i.text, 30)}»` : ''),
-      act: i.action === 'type' ? q('Ввожу текст', 'Typing', i.text ? `«${clip(i.text, 30)}»` : '') : ['Действую по карте экрана', 'Acting on the screen map'],
-      set_value: q('Заполняю поле', 'Filling a field', i.value ? `«${clip(i.value, 30)}»` : ''),
-      type_text: q('Печатаю', 'Typing', i.text ? `«${clip(i.text, 30)}»` : ''),
-      press_key: q('Нажимаю клавишу', 'Pressing', clip(i.key, 24)),
-      keys: q('Нажимаю', 'Pressing', clip(i.keys || i.key, 24)),
-      scroll: ['Прокручиваю', 'Scrolling'],
-      drag: ['Перетаскиваю', 'Dragging'],
-      perform_secondary_action: q('Выполняю действие', 'Performing action', clip(i.action, 24)),
-      wait: ['Жду, пока всё загрузится', 'Waiting for things to load'],
-      wait_for: q('Жду появления', 'Waiting for', i.text ? `«${clip(i.text, 30)}»` : i.window ? `«${clip(i.window, 30)}»` : ''),
-      open_app: q('Запускаю', 'Launching', clip(i.name || i.app, 30)),
-      open_url: q('Открываю сайт', 'Opening', host(i.url)),
-      highlight: ['Показываю на экране', 'Pointing it out'],
-      clipboard_get: ['Читаю буфер обмена', 'Reading the clipboard'],
-      clipboard_set: ['Копирую в буфер обмена', 'Copying to the clipboard'],
-      bash: [spoken ? 'Выполняю команду' : `Команда: ${clip(i.command, 50)}`, spoken ? 'Running a command' : `Command: ${clip(i.command, 50)}`],
-      webfetch: q('Читаю страницу', 'Reading', host(i.url)),
-      websearch: q('Ищу в интернете', 'Searching the web', clip(i.query, 40)),
-      read: q('Читаю файл', 'Reading', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      write: q('Записываю файл', 'Writing', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      edit: q('Правлю файл', 'Editing', clip(String(i.filePath || i.path || '').split(/[\\/]/).pop(), 30)),
-      glob: ['Ищу файлы', 'Searching for files'],
-      grep: q('Ищу в файлах', 'Searching files', clip(i.pattern, 30)),
-      paste: ['Вставляю текст', 'Pasting text'],
-      window_control: q(i.action === 'close' ? 'Закрываю окно' : i.action === 'minimize' ? 'Сворачиваю окно' : i.action === 'maximize' ? 'Разворачиваю окно' : 'Расставляю окно', i.action === 'close' ? 'Closing the window' : i.action === 'minimize' ? 'Minimising the window' : i.action === 'maximize' ? 'Maximising the window' : 'Arranging the window', app),
-      volume: q('Громкость', 'Volume', i.level != null ? String(i.level) + '%' : String(i.action || '')),
-      media: ['Управляю плеером', 'Controlling playback'],
-      desktop: ['Рабочий стол', 'Desktop'],
-      sequence: ['Выполняю последовательность действий', 'Running an input sequence'],
-      mouse: ['Управляю мышью', 'Using the mouse'],
-      hold_key: q('Удерживаю клавишу', 'Holding a key', clip(i.keys, 12)),
-      scroll_at: ['Прокручиваю', 'Scrolling'],
-      type: q('Печатаю', 'Typing', i.text ? `«${clip(i.text, 30)}»` : ''),
-      doc_read: q('Читаю документ', 'Reading the document', clip(String(i.path || '').split(/[\\/]/).pop(), 30)),
-      doc_create: q(i.format === 'pdf' ? 'Создаю PDF' : 'Создаю документ', i.format === 'pdf' ? 'Creating a PDF' : 'Creating a document', i.title ? `«${clip(i.title, 30)}»` : ''),
-      slides_create: q('Делаю презентацию', 'Building the presentation', i.title ? `«${clip(i.title, 30)}»` : ''),
-      doc_edit: q('Правлю документ', 'Editing the document', clip(String(i.path || '').split(/[\\/]/).pop(), 30)),
-      doc_convert: q('Конвертирую в', 'Converting to', String(i.to || '').toUpperCase()),
-      image_search: q('Ищу картинки', 'Finding images', i.query ? `«${clip(i.query, 30)}»` : ''),
-      diagram_create: ['Рисую схему', 'Drawing a diagram'],
-      remember: ['Запоминаю', 'Remembering'],
-      recall: ['Вспоминаю', 'Recalling'],
-      forget: ['Забываю', 'Forgetting'],
-      routine_save: q('Сохраняю команду', 'Saving command', clip(i.name, 30)),
-      routine_run: q('Выполняю команду', 'Running command', clip(i.name, 30))
-    }
-    const m = map[name]
-    const step = this.stepCount > 1 && !spoken ? (ru ? ` · шаг ${this.stepCount}` : ` · step ${this.stepCount}`) : ''
-    if (!m) return (ru ? `Выполняю: ${name.replace(/_/g, ' ')}` : `Running: ${name.replace(/_/g, ' ')}`) + (spoken ? '' : '…') + step
-    return (ru ? m[0] : m[1]) + (spoken ? (ru ? ', сэр.' : ', sir.') : '…') + step
+    return formatToolLabel(name, t, this.lastLang, this.stepCount, spoken)
   }
 
   /** Abort turns that went silent for too long (hung tool, lost event stream) instead of staying on "working" forever. */
@@ -1328,91 +1482,14 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   // ---------------------------------------------------------------- routines
-  async runRoutine(r: Routine): Promise<string> {
-    const log: string[] = []
-    for (const step of r.steps) {
-      try {
-        log.push(await this.runStep(step))
-      } catch (e: any) {
-        log.push(`step ${step.type} failed: ${e?.message || e}`)
-      }
-    }
-    return log.join('\n')
-  }
-
-  private async runStep(step: RoutineStep): Promise<string> {
-    const r = await this.runStepInner(step)
-    if (step.after) await new Promise((res) => setTimeout(res, Math.min(step.after!, 60000)))
-    return r
-  }
-
-  private async runStepInner(step: RoutineStep): Promise<string> {
-    const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms))
-    switch (step.type) {
-      case 'focus':
-        await this.win.call('focus', { title: step.target })
-        return 'focused ' + step.target
-      case 'click': {
-        let x = step.x ?? 0
-        let y = step.y ?? 0
-        if (step.text) {
-          const c = this.mcp.computer
-          let hit = c.find(step.text, await c.scan({}), true).filter((m) => m.score >= 0.7)[0]
-          if (!hit) {
-            await sleep(600)
-            hit = c.find(step.text, await c.scan({}), true).filter((m) => m.score >= 0.7)[0]
-          }
-          if (!hit) throw new Error(`"${step.text}" is not on screen`)
-          x = Math.round(hit.rect.x + hit.rect.w / 2)
-          y = Math.round(hit.rect.y + hit.rect.h / 2)
-        }
-        await this.win.call('click', { x, y, button: step.button ?? 'left', count: step.count ?? 1 })
-        return `clicked ${x},${y}`
-      }
-      case 'move':
-        await this.win.call('move', { x: step.x, y: step.y })
-        return 'moved'
-      case 'scroll': {
-        const n = Math.max(1, Math.min(60, step.amount))
-        await this.win.call('scroll', { ...(step.x !== undefined ? { x: step.x, y: step.y } : {}), dy: step.direction === 'down' ? n : step.direction === 'up' ? -n : 0, dx: step.direction === 'right' ? n : step.direction === 'left' ? -n : 0 })
-        return 'scrolled'
-      }
-      case 'hold': {
-        await this.win.call('keydown', { keys: step.keys, scan: !!step.scan })
-        try {
-          const t0 = Date.now()
-          await sleep(Math.min(400, step.ms))
-          // auto-repeat like a held physical key
-          while (Date.now() - t0 < Math.min(step.ms, 20000)) {
-            await this.win.call('keydown', { keys: step.keys, scan: !!step.scan })
-            await sleep(35)
-          }
-        } finally {
-          await this.win.call('keyup', { keys: step.keys, scan: !!step.scan }).catch(() => {})
-        }
-        return 'held ' + step.keys
-      }
-      case 'say':
-        await this.say(step.text)
-        return 'said'
-      case 'open':
-        await this.powershell(`Start-Process ${psQuote(step.target)}`)
-        return 'opened ' + step.target
-      case 'run':
-        return (await this.powershell(step.command)).slice(0, 400) || 'ran'
-      case 'keys':
-        await this.win.call('keys', { keys: step.keys, scan: !!step.scan })
-        return 'keys'
-      case 'type':
-        await this.win.call('type', { text: step.text, char_delay: step.charDelay ?? 4 })
-        return 'typed'
-      case 'wait':
-        await new Promise((r) => setTimeout(r, Math.min(step.ms, 60000)))
-        return 'waited'
-      case 'agent':
-        await this.runAgentTask(step.prompt)
-        return 'agent task done'
-    }
+  runRoutine(r: Routine): Promise<string> {
+    return executeRoutine(r, {
+      win: this.win,
+      computer: this.mcp.computer,
+      say: (text) => this.say(text),
+      powershell: (cmd) => this.powershell(cmd),
+      runAgentTask: (prompt) => this.runAgentTask(prompt)
+    })
   }
 
   private runAgentTask(prompt: string) {
@@ -1462,43 +1539,21 @@ export class Assistant extends EventEmitter implements Hub {
   }
 
   async dispose() {
+    if (this.watchdog) clearInterval(this.watchdog)
+    if (this.sttWatchdog) clearTimeout(this.sttWatchdog)
+    if (this.controlTimer) clearTimeout(this.controlTimer)
+    if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
+    if (this.bargeDuckTimer) clearTimeout(this.bargeDuckTimer)
+    if (this.vramSampleTimer) clearTimeout(this.vramSampleTimer)
+    this.watchdog = this.sttWatchdog = this.controlTimer = this.voiceLoadingTimer = this.bargeDuckTimer = this.vramSampleTimer = null
+    this.vramMonitor.stop()
+    this.speechQueue.cancel()
     this.speech.dispose()
     this.tts.dispose()
-    this.xtts.stop()
+    this.f5.stop()
     this.win.dispose()
-    this.scanWin.dispose()
     this.overlay.dispose()
     this.mcp.stop()
     await this.opencode?.stop()
-  }
-}
-
-function psQuote(s: string) {
-  return `'${s.replace(/'/g, "''")}'`
-}
-
-function wavMillis(wav: Buffer): number {
-  // mp3 from the free voice server (64 kbit/s)
-  if (wav.toString('ascii', 0, 3) === 'ID3' || (wav[0] === 0xff && (wav[1] & 0xe0) === 0xe0)) return Math.round((wav.length / 8000) * 1000)
-  try {
-    const rate = wav.readUInt32LE(24)
-    const byteRate = wav.readUInt32LE(28) || rate * 2
-    let dataBytes = 0
-    if (wav.toString('ascii', 0, 4) === 'RIFF' && wav.toString('ascii', 8, 12) === 'WAVE') {
-      let off = 12
-      while (off + 8 <= wav.length) {
-        const id = wav.toString('ascii', off, off + 4)
-        const size = wav.readUInt32LE(off + 4)
-        if (id === 'data') {
-          dataBytes = size || wav.length - (off + 8)
-          break
-        }
-        off += 8 + size + (size & 1)
-      }
-    }
-    const bytes = dataBytes || wav.readUInt32LE(40) || Math.max(0, wav.length - 44)
-    return byteRate > 0 ? Math.round((bytes / byteRate) * 1000) : 8000
-  } catch {
-    return 8000
   }
 }

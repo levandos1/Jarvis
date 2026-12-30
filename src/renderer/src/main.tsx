@@ -19,7 +19,6 @@ function App() {
   const settings = useApp((s) => s.settings)
   const status = useApp((s) => s.status)
   const setupOpen = useApp((s) => s.setupOpen)
-  const { t } = useT()
 
   useEffect(() => {
     void bootstrap({ chat: true })

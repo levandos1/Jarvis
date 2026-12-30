@@ -41,7 +41,6 @@ export interface Scan {
 
 export interface ComputerHub {
   win: WinBridge
-  scanWin: WinBridge
   tmpDir: string
   highlight(targets: HighlightTarget[], ttlMs?: number): void
   askVision(jpeg: Buffer, question: string): Promise<string>
@@ -129,7 +128,7 @@ export class Computer {
     const shot = await this.capture()
     const [ocr, uia] = await Promise.all([
       o.ocr === false ? null : this.hub.win.call<OcrResult>('ocr', { path: shot.path, ox: shot.x, oy: shot.y }, 30000).catch(() => null),
-      o.uia === false || !fg.hwnd ? null : this.hub.scanWin.call<{ window: string; elements: UiaElement[] }>('uia', { hwnd: fg.hwnd, max: 260 }, 25000).catch(() => null)
+      o.uia === false || !fg.hwnd ? null : this.hub.win.call<{ window: string; elements: UiaElement[] }>('uia', { hwnd: fg.hwnd, max: 260 }, 25000).catch(() => null)
     ])
     if (!o.keepShot) rmSync(shot.path, { force: true })
     const screen = { x: shot.x, y: shot.y, w: shot.w, h: shot.h }
@@ -281,7 +280,7 @@ export class Computer {
     if (m.src === 'uia' && m.uiaId && kind === 'click' && m.type !== 'Edit' && m.type !== 'Document') {
       let usable = false
       try {
-        const r = await this.hub.scanWin.call<{ done: string }>('uia_invoke', { id: m.uiaId }, 8000)
+        const r = await this.hub.win.call<{ done: string }>('uia_invoke', { id: m.uiaId }, 8000)
         this.hub.highlight([{ x: m.x, y: m.y, w: m.w, h: m.h, label: m.text.slice(0, 40) }], 800)
         return `activated via accessibility (${r.done}, no mouse)`
       } catch (e: any) {
@@ -345,15 +344,18 @@ export class Computer {
     return { stable: false, waitedMs: Date.now() - t0, title: fg.title ?? '' }
   }
 
-  async waitFor(opts: { text?: string; gone?: boolean; window?: string; timeoutSec?: number }): Promise<{ ok: boolean; detail: string }> {
+  async waitFor(opts: { text?: string; gone?: boolean; window?: string; timeoutSec?: number; epoch?: number }): Promise<{ ok: boolean; detail: string }> {
     const deadline = Date.now() + Math.min(60, opts.timeoutSec ?? 12) * 1000
     if (opts.window) {
+      if (opts.epoch !== undefined) this.check(opts.epoch)
       const w = await this.hub.win.call<WinWindow | null>('wait_window', { query: opts.window, ms: Math.max(500, deadline - Date.now()) }, deadline - Date.now() + 4000)
       return w ? { ok: true, detail: `window "${w.title}" (${w.process}) is open` } : { ok: false, detail: `window matching "${opts.window}" did not appear` }
     }
     const q = opts.text ?? ''
     while (Date.now() < deadline) {
+      if (opts.epoch !== undefined) this.check(opts.epoch)
       const s = await this.scan({ uia: false })
+      if (opts.epoch !== undefined) this.check(opts.epoch)
       const hit = this.find(q, s, false)[0]
       if (opts.gone ? !hit : hit && hit.score >= 0.8) {
         const nowScan = await this.scan({})
@@ -364,11 +366,13 @@ export class Computer {
     return { ok: false, detail: opts.gone ? `"${q}" is still on screen after ${opts.timeoutSec ?? 12}s` : `"${q}" did not appear within ${opts.timeoutSec ?? 12}s` }
   }
 
-  async scrollFind(text: string, dir: 'down' | 'up', max = 8, at?: { x: number; y: number }) {
+  async scrollFind(text: string, dir: 'down' | 'up', max = 8, at?: { x: number; y: number }, epoch?: number) {
     for (let i = 0; i < max; i++) {
+      if (epoch !== undefined) this.check(epoch)
       const s = await this.scan({ uia: false })
       const hit = this.find(text, s, false)[0]
       if (hit && hit.score >= 0.8) return { found: true as const, hit, scan: s }
+      if (epoch !== undefined) this.check(epoch)
       await this.hub.win.call('scroll', { dy: dir === 'down' ? 5 : -5, x: at?.x ?? Math.round(s.screen.w / 2), y: at?.y ?? Math.round(s.screen.h / 2) })
       await sleep(350)
     }

@@ -20,14 +20,14 @@
     "install:f5": "powershell -ExecutionPolicy Bypass -File voice/install-f5.ps1",
     "dist": "npm run native && electron-vite build && electron-builder --win --x64",
     "test": "tsx --test tests/*.test.mts",
-    "native": "dotnet build native/JarvisNative -c Release -v q && node scripts/vendor.mjs",
-    "installer": "dotnet build native/JarvisInstaller -c Release -v q"
+    "native": "dotnet build native/JarvisNative -c Release -v q && node scripts/vendor.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
     "docx": "^9.14.0",
     "electron-updater": "^6.8.9",
     "jszip": "^3.10.2",
+    "onnxruntime-web": "^1.31.1",
     "opencode-ai": "^1.19.4",
     "pptxgenjs": "^4.0.1",
     "sherpa-onnx-node": "^1.13.8",
@@ -66,6 +66,7 @@
     "asarUnpack": [
       "node_modules/sherpa-onnx-node/**",
       "node_modules/sherpa-onnx-win-x64/**",
+      "node_modules/onnxruntime-web/dist/**",
       "node_modules/opencode-windows-x64/**",
       "node_modules/opencode-ai/**",
       "out/main/**"
@@ -83,10 +84,10 @@
         "from": "resources",
         "to": ".",
         "filter": [
-          "bridge.ps1",
           "icon.png",
           "native/**",
-          "vendor/**"
+          "vendor/**",
+          "voice/**"
         ]
       },
       {
@@ -96,8 +97,6 @@
           "f5_server.py",
           "pronunciation.json",
           "install-f5.ps1",
-          "install-piper.ps1",
-          "install-clone.ps1",
           "f5_ru/vocab.txt",
           "ref/**",
           "piper/**"

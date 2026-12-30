@@ -1,10 +1,11 @@
-import { ReactNode, useEffect, useRef, useState } from 'react'
-import { Bot, Plug, Download, Eye, FolderOpen, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, X, Check } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Bot, Plug, Download, Eye, FolderOpen, Info, Loader2, Mic, SlidersHorizontal, Cpu, Volume2, Check } from 'lucide-react'
 import type { Settings, UpdateState } from '@shared/types'
 import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
-import { ProviderPanel, openUrl } from '../components/ProviderPanel'
+import { ProviderPanel } from '../components/ProviderPanel'
 import { ConnectorsPanel } from '../components/ConnectorsPanel'
+import { AccentPicker, Group, HotkeyInput, Row, Seg, Slider, Switch, Tags } from '../components/SettingsControls'
 
 type Tab = 'general' | 'agent' | 'connectors' | 'listening' | 'voice' | 'models' | 'about'
 const TABS: { id: Tab; icon: typeof Bot; label: string; desc: string }[] = [
@@ -19,193 +20,6 @@ const TABS: { id: Tab; icon: typeof Bot; label: string; desc: string }[] = [
 
 const ACCENTS = ['#38d6ff', '#3df0a8', '#ffb84d', '#ff6b35', '#ff5a5f', '#5c8aff', '#a3ff4d', '#e4edf7']
 
-function Row({ label, hint, children, col, wide }: { label: string; hint?: string; children: ReactNode; col?: boolean; wide?: boolean }) {
-  return (
-    <div className={'row' + (col ? ' col' : '')}>
-      <div className="lbl">
-        <b>{label}</b>
-        {hint && <small>{hint}</small>}
-      </div>
-      <div className={'ctl' + (wide ? ' wide' : '')}>{children}</div>
-    </div>
-  )
-}
-
-function Group({ title, hint, children }: { title?: string; hint?: string; children: ReactNode }) {
-  return (
-    <section className="sgroup">
-      {title && (
-        <header>
-          <h4>{title}</h4>
-          {hint && <p>{hint}</p>}
-        </header>
-      )}
-      <div className="sbody glass">{children}</div>
-    </section>
-  )
-}
-
-const Switch = ({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) => <button className={'switch' + (on ? ' on' : '')} onClick={() => onChange(!on)} />
-
-function Slider({ value, min, max, step, onChange }: { value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
-  const [draft, setDraft] = useState(value)
-  const timerRef = useRef<number | null>(null)
-  const pendingRef = useRef<number | null>(null)
-  const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-  useEffect(() => () => {
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
-  }, [])
-  const flush = () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-    if (pendingRef.current !== null) {
-      const next = pendingRef.current
-      pendingRef.current = null
-      onChangeRef.current(next)
-    }
-  }
-  const schedule = (v: number) => {
-    setDraft(v)
-    pendingRef.current = v
-    if (timerRef.current !== null) return
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
-      if (pendingRef.current !== null) {
-        const next = pendingRef.current
-        pendingRef.current = null
-        onChangeRef.current(next)
-      }
-    }, 80)
-  }
-  const p = ((draft - min) / (max - min)) * 100
-  return (
-    <>
-      <input
-        className="slider"
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={draft}
-        style={{ ['--p' as any]: p + '%' }}
-        onChange={(e) => schedule(Number(e.target.value))}
-        onPointerUp={flush}
-        onKeyUp={flush}
-        onBlur={flush}
-      />
-      <span style={{ minWidth: 38, textAlign: 'right', color: 'var(--text-2)', fontVariantNumeric: 'tabular-nums' }}>{draft.toFixed(step < 1 ? 2 : 0)}</span>
-    </>
-  )
-}
-
-function AccentPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [draft, setDraft] = useState(/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#38d6ff')
-  const timerRef = useRef<number | null>(null)
-  const pendingRef = useRef<string | null>(null)
-  const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
-  useEffect(() => {
-    if (/^#[0-9a-fA-F]{6}$/.test(value)) setDraft(value)
-  }, [value])
-  useEffect(() => () => {
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
-  }, [])
-  const flush = () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-    if (pendingRef.current !== null) {
-      const next = pendingRef.current
-      pendingRef.current = null
-      onChangeRef.current(next)
-    }
-  }
-  const schedule = (v: string) => {
-    setDraft(v)
-    pendingRef.current = v
-    if (timerRef.current !== null) return
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null
-      if (pendingRef.current !== null) {
-        const next = pendingRef.current
-        pendingRef.current = null
-        onChangeRef.current(next)
-      }
-    }, 80)
-  }
-  return (
-    <label className="swatch-picker" title="Custom hex color">
-      <input type="color" value={draft} onChange={(e) => schedule(e.target.value)} onBlur={flush} />
-      <span>{draft.toUpperCase()}</span>
-    </label>
-  )
-}
-
-function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="seg">
-      {options.map(([v, l]) => (
-        <button key={v} className={v === value ? 'on' : ''} onClick={() => onChange(v)}>
-          {l}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function Tags({ values, onChange }: { values: string[]; onChange: (v: string[]) => void }) {
-  const [draft, setDraft] = useState('')
-  const add = () => {
-    const v = draft.trim().toLowerCase()
-    if (v && !values.includes(v)) onChange([...values, v])
-    setDraft('')
-  }
-  return (
-    <div className="tags" style={{ justifyContent: 'flex-end' }}>
-      {values.map((v) => (
-        <span className="tag" key={v}>
-          {v}
-          <button onClick={() => onChange(values.filter((x) => x !== v))}>
-            <X size={12} />
-          </button>
-        </span>
-      ))}
-      <input value={draft} placeholder="+ phrase" onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} onBlur={add} />
-    </div>
-  )
-}
-
-function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [rec, setRec] = useState(false)
-  return (
-    <button
-      className="btn"
-      style={{ minWidth: 190, justifyContent: 'center', borderColor: rec ? 'var(--accent)' : undefined }}
-      onClick={() => setRec(true)}
-      onKeyDown={(e) => {
-        if (!rec) return
-        e.preventDefault()
-        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return
-        const parts = [e.ctrlKey && 'Control', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[]
-        const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key
-        if (!parts.length && !/^F\d+$/.test(key)) return
-        onChange([...parts, key].join('+'))
-        setRec(false)
-      }}
-      onBlur={() => setRec(false)}
-    >
-      {rec ? 'Press keys…' : value.replace('Control', 'Ctrl') || '—'}
-    </button>
-  )
-}
-
 export function SettingsPage() {
   const { t } = useT()
   const s = useApp((x) => x.settings)
@@ -217,14 +31,11 @@ export function SettingsPage() {
   const storage = useApp((x) => x.storage)
   const storageMove = useApp((x) => x.storageMove)
   const loadStorage = useApp((x) => x.loadStorage)
-  const fetchModels = useApp((x) => x.fetchModels)
   const download = useApp((x) => x.downloadAssets)
   const [moveTarget, setMoveTarget] = useState('')
   const [moveErr, setMoveErr] = useState('')
   const [movingStorage, setMovingStorage] = useState(false)
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
-  const [keyDraft, setKeyDraft] = useState(s.apiKey)
-  const [fetching, setFetching] = useState(false)
   const [ocr, setOcr] = useState('')
   const [extra, setExtra] = useState<{ id: string; name: string; lang: 'ru' | 'en' | 'both' }[]>([])
   const [info, setInfo] = useState<any>(null)
@@ -245,7 +56,7 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
-    return api.on('update:changed', (u: UpdateState) => setUpd(u))
+    return api.on(IPC.updateChanged, (u: UpdateState) => setUpd(u))
   }, [])
   useEffect(() => {
     if (tab !== 'listening' || mics.length > 0) return
@@ -270,29 +81,32 @@ export function SettingsPage() {
       cancelled = true
     }
   }, [tab, mics.length])
+  const ocrLoadedRef = useRef(false)
   useEffect(() => {
     if (tab === 'models') {
-      if (!storage) void loadStorage()
-      if (!ocr) void api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
+      void loadStorage()
+      if (!ocrLoadedRef.current) {
+        ocrLoadedRef.current = true
+        void api.invoke(IPC.ocrLangs).then((l: string) => setOcr(l || ''))
+      }
     }
     if (tab === 'agent' || tab === 'connectors') {
-      void api.invoke('agent:wake') // provider / connector lists need the agent server
+      void api.invoke(IPC.agentWake) // provider / connector lists need the agent server
     }
     if (tab === 'about') {
-      void api.invoke('app:info').then((i: any) => setInfo(i))
-      void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
+      void api.invoke(IPC.appInfo).then((i: any) => setInfo(i))
+      void api.invoke(IPC.updateState).then((u: UpdateState) => setUpd(u))
     }
-  }, [tab, storage, ocr, loadStorage])
-  useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
+  }, [tab, loadStorage])
   useEffect(() => {
     if (tab !== 'voice' && tab !== 'models') return
-    void api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
+    void api.invoke(IPC.voiceExtra).then((v: any) => setExtra(v ?? []))
   }, [tab, assets])
 
   const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.id !== 'f5-jarvis-voice' && a.installed)
   const ruVoices = voices.filter((v) => v.id.startsWith('ru_') || v.id.includes('-ru'))
   const enVoices = voices.filter((v) => v.id.startsWith('jarvis'))
-  const hasF5 = extra.some((x) => x.id.startsWith('xtts'))
+  const hasF5 = extra.some((x) => x.id.startsWith('f5:') || x.id.startsWith('xtts:'))
   const f5Prog = progress['f5-jarvis-voice']
   const f5Busy = !!(f5Prog && (f5Prog.phase === 'downloading' || f5Prog.phase === 'extracting' || f5Prog.phase === 'installing'))
   const f5Pct = f5Prog && f5Prog.total ? Math.min(100, Math.round((f5Prog.received / f5Prog.total) * 100)) : 0
@@ -306,13 +120,10 @@ export function SettingsPage() {
       ['whisper-turbo', 'turbo']
     ] as [Settings['sttModel'], string][]
   ).filter(([id]) => assets.some((a) => a.id === id && a.installed))
-  const preview = (voice: string, text: string) => api.invoke('voice:preview', text, voice)
+  const preview = (voice: string, text: string) => api.invoke(IPC.voicePreview, text, voice)
 
   const modelList = models.length ? models : []
-  const has = (id: string) => modelList.some((m) => m.id === id)
-
   const cur = TABS.find((x) => x.id === tab)!
-  const engine = s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'
 
   return (
     <div className="page">
@@ -491,6 +302,25 @@ export function SettingsPage() {
                       onChange={(v) => patch({ wakeAck: v })}
                     />
                   </Row>
+                </Group>
+                <Group title={t('sg.dialog')}>
+                  <Row label={t('settings.bargeIn')} hint={t('settings.bargeInHint')}>
+                    <Seg
+                      value={s.bargeInMode ?? 'free'}
+                      options={[
+                        ['free', t('settings.bargeIn.free')],
+                        ['wake', t('settings.bargeIn.wake')],
+                        ['off', t('settings.bargeIn.off')]
+                      ]}
+                      onChange={(v) => patch({ bargeInMode: v })}
+                    />
+                  </Row>
+                  <Row label={t('settings.aecLoopback')} hint={t('settings.aecLoopbackHint')}>
+                    <Switch on={s.aecLoopback !== false} onChange={(v) => patch({ aecLoopback: v })} />
+                  </Row>
+                  <Row label={t('settings.smartTurn')} hint={t('settings.smartTurnHint')}>
+                    <Switch on={s.smartTurnEnabled !== false} onChange={(v) => patch({ smartTurnEnabled: v })} />
+                  </Row>
                   <Row label={t('settings.listenWindow')} hint={t('settings.listenWindowHint')}>
                     <Slider value={s.followupSeconds} min={3} max={15} step={1} onChange={(v) => patch({ followupSeconds: v })} />
                   </Row>
@@ -529,12 +359,12 @@ export function SettingsPage() {
                   {hasF5 ? (
                     <Row label={t('voice.localEngine')}>
                       <Seg
-                        value={s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
+                        value={s.voiceRu.startsWith('f5:') || s.voiceRu.startsWith('xtts:') ? 'clone' : 'piper'}
                         options={[
                           ['piper', t('settings.engine.piper')],
                           ['clone', t('settings.engine.clone')]
                         ]}
-                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'xtts:jarvis', voiceEn: 'jarvis-high' } : { voiceRu: 'ru_RU-jarvis-medium', voiceEn: 'jarvis-high' })}
+                        onChange={(v) => patch(v === 'clone' ? { voiceRu: 'f5:jarvis', voiceEn: 'jarvis-high' } : { voiceRu: 'ru_RU-jarvis-medium', voiceEn: 'jarvis-high' })}
                       />
                     </Row>
                   ) : (
@@ -646,10 +476,15 @@ export function SettingsPage() {
                   <Row label={t('settings.fx')}>
                     <Switch on={s.voiceFx} onChange={(v) => patch({ voiceFx: v })} />
                   </Row>
-                  {extra.some((v) => v.id.startsWith('xtts')) && (
-                    <Row label={t('settings.cloneIdle')} hint={t('settings.cloneIdleHint')}>
-                      <Slider value={s.cloneIdleMinutes} min={0} max={60} step={5} onChange={(v) => patch({ cloneIdleMinutes: v })} />
-                    </Row>
+                  {hasF5 && (
+                    <>
+                      <Row label={t('settings.cloneIdle')} hint={t('settings.cloneIdleHint')}>
+                        <Slider value={s.cloneIdleMinutes} min={0} max={60} step={5} onChange={(v) => patch({ cloneIdleMinutes: v })} />
+                      </Row>
+                      <Row label={t('settings.vramGuard')} hint={t('settings.vramGuardHint')}>
+                        <Switch on={s.vramGuard !== false} onChange={(v) => patch({ vramGuard: v })} />
+                      </Row>
+                    </>
                   )}
                 </Group>
               </>
@@ -696,7 +531,7 @@ export function SettingsPage() {
                                 setMoveErr('')
                                 setMovingStorage(true)
                                 try {
-                                  await api.invoke('storage:move', moveTarget)
+                                  await api.invoke(IPC.storageMove, moveTarget)
                                 } catch (e: any) {
                                   const msg = String(e?.message || e)
                                   setMoveErr(
@@ -741,13 +576,14 @@ export function SettingsPage() {
                           title={!storage.isPackaged ? t('storage.packagedOnly') : undefined}
                           onClick={async () => {
                             setMoveErr('')
-                            const pick = await api.invoke('storage:pick')
+                            const pick = await api.invoke(IPC.storagePick)
                             if (!pick || pick.canceled) return
                             if (pick.error) {
                               setMoveErr(
                                 pick.error === 'TARGET_SAME' ? t('storage.err.same')
                                   : pick.error === 'TARGET_INSIDE_CURRENT' || pick.error === 'CURRENT_INSIDE_TARGET' ? t('storage.err.nested')
                                   : pick.error === 'INSUFFICIENT_SPACE' ? t('storage.err.space')
+                                  : pick.error === 'TARGET_NOT_WRITABLE' ? t('storage.err.write')
                                   : pick.error
                               )
                               return
@@ -878,17 +714,17 @@ export function SettingsPage() {
                 )}
                 <div style={{ display: 'flex', gap: 10, padding: '4px 18px 14px', flexWrap: 'wrap' }}>
                   {upd?.status === 'available' && (
-                    <button className="btn sm primary" onClick={() => api.invoke('update:download')}>
+                    <button className="btn sm primary" onClick={() => api.invoke(IPC.updateDownload)}>
                       <Download size={14} /> {t('upd.download')}
                     </button>
                   )}
                   {upd?.status === 'downloaded' && (
-                    <button className="btn sm primary" onClick={() => api.invoke('update:install')}>
+                    <button className="btn sm primary" onClick={() => api.invoke(IPC.updateInstall)}>
                       {t('upd.install')}
                     </button>
                   )}
                   {upd?.status !== 'downloading' && upd?.status !== 'downloaded' && (
-                    <button className="btn sm" disabled={upd?.status === 'checking'} onClick={() => api.invoke('update:check')}>
+                    <button className="btn sm" disabled={upd?.status === 'checking'} onClick={() => api.invoke(IPC.updateCheck)}>
                       {upd?.status === 'checking' ? t('upd.checking') : t('upd.check')}
                     </button>
                   )}
@@ -925,7 +761,7 @@ export function SettingsPage() {
                   </div>
                 )}
                 <div style={{ display: 'flex', gap: 10, padding: '4px 18px 16px', flexWrap: 'wrap' }}>
-                  <button className="btn sm" onClick={() => api.invoke('app:openLogs')}>
+                  <button className="btn sm" onClick={() => api.invoke(IPC.appOpenLogs)}>
                     {t('settings.openLogs')}
                   </button>
                   <button className="btn sm" onClick={() => info && navigator.clipboard.writeText(JSON.stringify(info, null, 2))}>

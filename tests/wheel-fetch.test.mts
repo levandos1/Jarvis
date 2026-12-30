@@ -298,3 +298,35 @@ test('downloadResumable falls back to single stream when server ignores Range', 
     rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('downloadResumable ignores compressed content-length on 200 OK probe', async () => {
+  const { gzipSync } = await import('node:zlib')
+  const plain = Buffer.from(JSON.stringify({ ok: true, data: 'hello world '.repeat(200) }), 'utf8')
+  const gz = gzipSync(plain)
+  const expectedHash = sha256(plain)
+  const tmp = mkdtempSync(join(tmpdir(), 'jarvis-wf-gzip-'))
+  try {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+          'Content-Length': String(gz.length)
+        })
+        res.end(gz)
+      },
+      async (baseUrl) => {
+        const dest = join(tmp, 'model.onnx.json')
+        const r = await downloadResumable({
+          url: `${baseUrl}/model.onnx.json`,
+          dest,
+          expectedSha256: expectedHash
+        })
+        assert.equal(r.bytes, plain.length)
+        assert.equal(sha256(readFileSync(dest)), expectedHash)
+      }
+    )
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})

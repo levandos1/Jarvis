@@ -13,11 +13,13 @@ export type SpeechEvent =
   | { type: 'partial'; text: string }
   | { type: 'debug'; giga: string; partial: string; gateHit?: boolean }
   | { type: 'wake'; text: string }
-  | { type: 'wakeRejected'; text: string }
+  | { type: 'wakeRejected'; text: string; bargeIn?: boolean }
+  | { type: 'bargeStart'; text: string; isWake: boolean; isControl: boolean }
+  | { type: 'bargeCancel' }
   | { type: 'busy'; on: boolean }
-  | { type: 'noResult' }
+  | { type: 'noResult'; bargeIn?: boolean }
   | { type: 'mode'; mode: 'wake' | 'command'; timedOut?: boolean }
-  | { type: 'transcript'; text: string; raw: string; woke: boolean; ms: number; viaWake: boolean; lang: string }
+  | { type: 'transcript'; text: string; raw: string; ms: number; viaWake: boolean; lang: string; bargeIn?: boolean }
 
 interface Job {
   id: number
@@ -25,6 +27,7 @@ interface Job {
   commandMode: boolean
   gateHit: boolean
   partial: string
+  bargeIn?: boolean
 }
 
 /** The big recognisers exit after this long without work, returning ~550 MB to the OS. */
@@ -40,6 +43,8 @@ export class SpeechEngine extends EventEmitter {
   private mode: 'wake' | 'command' = 'wake'
   private child: ChildProcess | null = null
   private childReady = false
+  private childCrashes = 0
+  private childBackoff: NodeJS.Timeout | null = null
   private childIdle: NodeJS.Timeout | null = null
   private queue: Job[] = []
   private inFlight: Job | null = null
@@ -64,6 +69,7 @@ export class SpeechEngine extends EventEmitter {
     // English recogniser: the chosen one, or any installed alternative
     const haveEn = existsSync(p.parakeetDir) || existsSync(p.whisperDir(whisperKind(s))) || existsSync(p.whisperDir('base'))
     if (!haveEn) miss.push('parakeet-en')
+    if (s.sttLanguage !== 'en' && !existsSync(p.gigaDir)) miss.push('gigaam-ru')
     return miss
   }
 
@@ -93,7 +99,7 @@ export class SpeechEngine extends EventEmitter {
       if (m.type === 'mode') this.mode = m.mode
       // load the recognisers only when a command is coming (wake word heard, or a follow-up window is open) —
       // not for every sound the microphone picks up (videos, music, other people)
-      if (m.type === 'wake' || (m.type === 'speech' && m.on && this.mode === 'command')) this.ensureChild()
+      if (m.type === 'wake' || m.type === 'bargeStart' || (m.type === 'speech' && m.on && this.mode === 'command')) this.ensureChild()
       this.emit('event', m)
     })
     w.on('error', (e) => this.emit('event', { type: 'error', error: String(e) }))
@@ -102,7 +108,16 @@ export class SpeechEngine extends EventEmitter {
       this.worker = null
       this.ready = false
     })
-    w.postMessage({ type: 'init', vad: p.vad, wakeDir: p.wakeDir, aliases: this.aliases(), wakeEnabled: s.wakeEnabled })
+    w.postMessage({
+      type: 'init',
+      vad: p.vad,
+      wakeDir: p.wakeDir,
+      aliases: this.aliases(),
+      wakeEnabled: s.wakeEnabled,
+      bargeInMode: s.bargeInMode,
+      smartTurnPath: existsSync(p.smartTurn) ? p.smartTurn : '',
+      smartTurnEnabled: s.smartTurnEnabled !== false
+    })
     return true
   }
 
@@ -127,21 +142,44 @@ export class SpeechEngine extends EventEmitter {
     })
     this.child = c
     this.childReady = false
-    c.stderr?.on('data', (d) => console.warn('[asr]', String(d).trim().slice(0, 300)))
-    c.on('message', (m: any) => this.onChild(m))
-    c.on('exit', () => {
-      if (this.child === c) {
-        this.child = null
-        this.childReady = false
-        if (this.inFlight) {
-          // died mid-job: tell the UI so it never sits on "transcribing"
-          this.inFlight = null
-          this.emit('event', { type: 'busy', on: false })
-          this.emit('event', { type: 'noResult' })
-        }
-        if (this.queue.length) this.ensureChild()
+    const handleChildDown = () => {
+      if (this.child !== c) return
+      const wasReady = this.childReady
+      this.child = null
+      this.childReady = false
+      if (this.inFlight) {
+        // died mid-job: tell the UI so it never sits on "transcribing"
+        this.inFlight = null
+        this.emit('event', { type: 'busy', on: false })
+        this.emit('event', { type: 'noResult' })
       }
+      if (this.queue.length) {
+        if (wasReady) {
+          this.childCrashes = 0
+          this.ensureChild()
+        } else if (this.childCrashes < 4) {
+          const delay = 1000 * 2 ** this.childCrashes++
+          if (this.childBackoff) clearTimeout(this.childBackoff)
+          this.childBackoff = setTimeout(() => {
+            this.childBackoff = null
+            if (this.queue.length) this.ensureChild()
+          }, delay)
+        } else {
+          this.queue.length = 0
+          this.emit('event', { type: 'error', error: 'ASR process crashed repeatedly', soft: true })
+        }
+      }
+    }
+    c.stderr?.on('data', (d) => console.warn('[asr]', String(d).trim().slice(0, 300)))
+    c.on('error', (err) => {
+      console.warn('[asr] spawn error:', err.message)
+      handleChildDown()
     })
+    c.on('message', (m: any) => {
+      if (m?.type === 'ready') this.childCrashes = 0
+      this.onChild(m)
+    })
+    c.on('exit', handleChildDown)
     c.send({
       type: 'init',
       warm: s.sttLanguage !== 'en',
@@ -167,9 +205,16 @@ export class SpeechEngine extends EventEmitter {
   private killChild() {
     if (this.childIdle) clearTimeout(this.childIdle)
     this.childIdle = null
+    if (this.childBackoff) clearTimeout(this.childBackoff)
+    this.childBackoff = null
     const c = this.child
     this.child = null
     this.childReady = false
+    if (this.inFlight) {
+      this.inFlight = null
+      this.emit('event', { type: 'busy', on: false })
+      this.emit('event', { type: 'noResult' })
+    }
     try {
       c?.kill()
     } catch {}
@@ -203,6 +248,7 @@ export class SpeechEngine extends EventEmitter {
       commandMode: job.commandMode,
       gateHit: job.gateHit,
       partial: job.partial,
+      bargeIn: job.bargeIn,
       aliases: this.aliases(),
       sensitivity: s.wakeSensitivity,
       language: s.sttLanguage === 'auto' ? '' : s.sttLanguage
@@ -218,13 +264,13 @@ export class SpeechEngine extends EventEmitter {
         this.produced = true
         // A command we were waiting for has been consumed: leave command mode BEFORE the consumer sees the transcript,
         // so it can open a new listening window (wake-only "Джарвис" → "Да, сэр?" → listen) without us cancelling it.
-        if (this.inFlight?.commandMode) {
+        if (this.inFlight?.commandMode && !this.inFlight?.bargeIn) {
           this.mode = 'wake'
           this.worker?.postMessage({ type: 'mode', mode: 'wake', silent: true })
         }
         // Wake-only ("Джарвис" + pause): the recogniser process may still have been cold-starting, so the user's actual
         // command can already be queued behind this job. It is a command, not room chatter.
-        if (this.inFlight && !this.inFlight.commandMode && String(m.event.text || '').trim().length < 2) {
+        if (this.inFlight && !this.inFlight.commandMode && !this.inFlight.bargeIn && String(m.event.text || '').trim().length < 2) {
           for (const j of this.queue) j.commandMode = true
         }
       }
@@ -232,11 +278,12 @@ export class SpeechEngine extends EventEmitter {
     } else if (m.type === 'done') {
       const wasProduced = this.produced
       const wasCommand = !!this.inFlight?.commandMode
+      const wasBarge = !!this.inFlight?.bargeIn
       this.inFlight = null
       this.emit('event', { type: 'busy', on: false })
       if (!wasProduced) {
-        if (wasCommand && this.queue.length === 0) this.worker?.postMessage({ type: 'rearmMode' })
-        this.emit('event', { type: 'noResult' })
+        if (wasCommand && !wasBarge && this.queue.length === 0) this.worker?.postMessage({ type: 'rearmMode' })
+        this.emit('event', { type: 'noResult', bargeIn: wasBarge })
       }
       this.armIdle()
       this.pump()
@@ -271,13 +318,16 @@ export class SpeechEngine extends EventEmitter {
 
   updateConfig(opts: { reloadAsr?: boolean } = {}) {
     const s = this.getSettings()
-    this.worker?.postMessage({ type: 'config', aliases: this.aliases(), wakeEnabled: s.wakeEnabled })
+    const p = pathsFor(this.base)
+    this.worker?.postMessage({
+      type: 'config',
+      aliases: this.aliases(),
+      wakeEnabled: s.wakeEnabled,
+      bargeInMode: s.bargeInMode,
+      smartTurnPath: existsSync(p.smartTurn) ? p.smartTurn : '',
+      smartTurnEnabled: s.smartTurnEnabled !== false
+    })
     if (opts.reloadAsr !== false) this.killChild() // language / model choice changed: the next utterance starts a fresh child with the new settings
-  }
-
-  restart() {
-    this.dispose()
-    return this.start()
   }
 
   dispose() {

@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from 'child_process'
+import { randomBytes } from 'crypto'
 import { createServer } from 'net'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { EventEmitter } from 'events'
 import { app } from 'electron'
@@ -81,7 +82,6 @@ export class Opencode extends EventEmitter {
   private sessionId = ''
   private abortSSE: AbortController | null = null
   private roles = new Map<string, string>()
-  private partItem = new Map<string, string>()
   private partType = new Map<string, string>()
   private items = new Map<string, ChatItem>()
   private pendingPerms = new Map<string, { kind: 'permission' | 'question'; sessionID: string }>()
@@ -93,6 +93,11 @@ export class Opencode extends EventEmitter {
   private sleepTimer: NodeJS.Timeout | null = null
   private waking: Promise<void> | null = null
   private modelCache: ModelInfo[] = [...FREE_DEFAULTS]
+  private readonly serverPassword = randomBytes(24).toString('hex')
+
+  private authHeaders(): Record<string, string> {
+    return { Authorization: 'Basic ' + Buffer.from('opencode:' + this.serverPassword).toString('base64') }
+  }
 
   constructor(
     private getSettings: () => Settings,
@@ -193,9 +198,11 @@ export class Opencode extends EventEmitter {
   }
 
   private async req<T = any>(method: string, path: string, body?: unknown, timeout = 30000): Promise<T> {
+    const headers: Record<string, string> = { ...this.authHeaders() }
+    if (body !== undefined) headers['content-type'] = 'application/json'
     const res = await fetch(this.base + path, {
       method,
-      headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+      headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeout)
     })
@@ -222,6 +229,8 @@ export class Opencode extends EventEmitter {
         XDG_CONFIG_HOME: join(root, 'config'),
         XDG_STATE_HOME: join(root, 'state'),
         XDG_CACHE_HOME: join(root, 'cache'),
+        OPENCODE_SERVER_USERNAME: 'opencode',
+        OPENCODE_SERVER_PASSWORD: this.serverPassword,
         OPENCODE_CONFIG_CONTENT: JSON.stringify(this.cfgJson()),
         OPENCODE_DISABLE_AUTOUPDATE: '1',
         // Jarvis is its own assistant: don't inherit the user's Claude Code skills / CLAUDE.md / prompts
@@ -236,8 +245,15 @@ export class Opencode extends EventEmitter {
       this.proc = p
       p.stdout.on('data', (d) => console.log('[opencode]', d.toString().trim()))
       p.stderr.on('data', (d) => console.warn('[opencode]', d.toString().trim()))
+      p.on('error', (err) => {
+        console.error('[opencode] spawn error', err)
+        if (this.proc !== p) return
+        this.proc = null
+        this.setStatus('error', String(err?.message || err))
+      })
       p.on('exit', (code) => {
         console.warn('[opencode] exited', code)
+        if (this.proc !== p) return
         this.proc = null
         if (this.status === 'stopped' || this.status === 'sleeping') return
         this.setStatus('error', 'opencode exited')
@@ -269,7 +285,7 @@ export class Opencode extends EventEmitter {
     const t0 = Date.now()
     while (Date.now() - t0 < 30000) {
       try {
-        const r = await fetch(this.base + '/global/health', { signal: AbortSignal.timeout(1500) })
+        const r = await fetch(this.base + '/global/health', { headers: this.authHeaders(), signal: AbortSignal.timeout(1500) })
         if (r.ok) return
       } catch {}
       await new Promise((r) => setTimeout(r, 250))
@@ -310,6 +326,8 @@ export class Opencode extends EventEmitter {
 
   /** Start a brand-new conversation (fresh opencode session) and make it current. */
   async newThread() {
+    await this.wake()
+    if (this.status !== 'ready') return
     const s = await this.req('POST', '/session', {})
     this.threads.add(s.id)
     this.useSession(s.id)
@@ -318,6 +336,9 @@ export class Opencode extends EventEmitter {
   async switchThread(threadId: string) {
     const t = this.threads.get(threadId)
     if (!t) return
+    await this.wake()
+    if (this.status !== 'ready') return
+    if (this.isBusy) await this.abort()
     if (!(await this.sessionExists(t.sessionId))) {
       this.threads.remove(threadId)
       return this.ensureSession().then(() => this.useSession(this.sessionId))
@@ -329,6 +350,8 @@ export class Opencode extends EventEmitter {
   async deleteThread(threadId: string) {
     const t = this.threads.get(threadId)
     if (!t) return
+    await this.wake()
+    if (this.status !== 'ready') return
     const wasCurrent = this.threads.current?.id === threadId
     try {
       await this.req('DELETE', `/session/${t.sessionId}`)
@@ -343,20 +366,18 @@ export class Opencode extends EventEmitter {
   private useSession(id: string) {
     this.sessionId = id
     this.items.clear()
-    this.partItem.clear()
     this.partType.clear()
     this.roles.clear()
     this.setBusy(false)
     this.emit('reset')
   }
 
-  /** Reload the persisted conversation into ChatItems (for the UI after restart). */
-  async newSession() {
-    await this.newThread()
-  }
-
   async history(): Promise<ChatItem[]> {
     if (!this.sessionId) return []
+    if (this.status !== 'ready') {
+      await this.wake()
+      if ((this.status as string) !== 'ready') return []
+    }
     try {
       const msgs = await this.req<any[]>('GET', `/session/${this.sessionId}/message`)
       const out: ChatItem[] = []
@@ -373,7 +394,7 @@ export class Opencode extends EventEmitter {
           }
         }
       }
-      return out.slice(-80)
+      return out.slice(-200)
     } catch {
       return []
     }
@@ -385,8 +406,9 @@ export class Opencode extends EventEmitter {
     this.abortSSE = ac
     while (!ac.signal.aborted) {
       try {
-        const res = await fetch(this.base + '/event', { signal: ac.signal })
-        const reader = res.body!.getReader()
+        const res = await fetch(this.base + '/event', { headers: this.authHeaders(), signal: ac.signal })
+        if (!res.ok || !res.body) throw new Error(`event stream HTTP ${res.status}`)
+        const reader = res.body.getReader()
         const dec = new TextDecoder()
         let buf = ''
         for (;;) {
@@ -807,6 +829,7 @@ export class Opencode extends EventEmitter {
 
   async stop() {
     if (this.sleepTimer) clearTimeout(this.sleepTimer)
+    this.sleepTimer = null
     this.abortSSE?.abort()
     this.setStatus('stopped')
     try {
