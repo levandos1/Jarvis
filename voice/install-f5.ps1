@@ -13,7 +13,8 @@ param(
   [switch]$AllowPythonDownload,
   [switch]$NoPythonDownload,
   [switch]$SkipPiper,
-  [switch]$SkipWarmup
+  [switch]$SkipWarmup,
+  [switch]$SkipModelCheck
 )
 $ErrorActionPreference = 'Stop'
 
@@ -42,7 +43,7 @@ function Emit-Stage([int]$Pct, [string]$Text) {
 
 $F5Url = 'https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN/resolve/main/F5TTS_v1_Base_v2/model_last_inference.safetensors'
 $F5Sha256 = 'F11E788C8D2D86B8D6E3E2E7A12C583932D2494B015B544793C1924360B474D3'
-$UvZipUrl = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip'
+$UvZipUrl = 'https://github.com/astral-sh/uv/releases/download/0.6.14/uv-x86_64-pc-windows-msvc.zip'
 
 $src = $PSScriptRoot
 
@@ -146,12 +147,17 @@ New-Item -ItemType Directory -Force -Path $ckptDir | Out-Null
 
 $needDownload = $true
 if (Test-Path -LiteralPath $ckptPath -PathType Leaf) {
-  $existingHash = (Get-FileHash -LiteralPath $ckptPath -Algorithm SHA256).Hash.ToUpperInvariant()
-  if ($existingHash -eq $F5Sha256) {
-    Write-Host "F5 checkpoint already present and verified: $ckptPath"
+  if ($SkipModelCheck) {
+    Write-Host "F5 checkpoint pre-verified by caller: $ckptPath"
     $needDownload = $false
   } else {
-    Write-Warning "Existing F5 checkpoint hash mismatch ($existingHash); re-downloading."
+    $existingHash = (Get-FileHash -LiteralPath $ckptPath -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($existingHash -eq $F5Sha256) {
+      Write-Host "F5 checkpoint already present and verified: $ckptPath"
+      $needDownload = $false
+    } else {
+      Write-Warning "Existing F5 checkpoint hash mismatch ($existingHash); re-downloading."
+    }
   }
 }
 

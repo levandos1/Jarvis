@@ -67,6 +67,9 @@ class TestNumberNormalization(unittest.TestCase):
     def test_times(self):
         self.assertEqual(normalize_numbers_ru('14:05'), 'четырнадцать ноль пять')
         self.assertEqual(normalize_numbers_ru('14:30'), 'четырнадцать тридцать')
+        self.assertEqual(normalize_numbers_ru('00:00'), 'ноль ноль ноль')
+        # Out-of-bounds HH:MM must not be treated as a valid clock time
+        self.assertNotEqual(normalize_numbers_ru('99:99'), 'девяносто девять девяносто девять')
 
     def test_non_negative_hyphens_and_multidot(self):
         self.assertEqual(normalize_numbers_ru('GPT-4'), 'GPT-четыре')

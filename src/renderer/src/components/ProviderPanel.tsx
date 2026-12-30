@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, ExternalLink, Link2Off, RefreshCw, Search } from 'lucide-react'
 import type { ProviderInfo } from '@shared/types'
-import { api } from '../api'
+import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
 
 /** Where each popular provider hands out API keys. */
@@ -25,7 +25,7 @@ export const KEY_URLS: Record<string, string> = {
 const POPULAR = ['opencode', 'openrouter', 'openai', 'anthropic', 'google', 'deepseek', 'groq', 'xai', 'mistral', 'togetherai', 'cerebras']
 const CUSTOM = '__custom'
 
-export const openUrl = (url: string) => api.invoke('app:openUrl', url)
+export const openUrl = (url: string) => api.invoke(IPC.appOpenUrl, url)
 
 export function ProviderPanel() {
   const { t } = useT()
@@ -46,7 +46,7 @@ export function ProviderPanel() {
   useEffect(() => setCpDraft(s.customProvider), [s.customProvider])
 
   const load = async () => {
-    const list: ProviderInfo[] = (await api.invoke('providers:list')) ?? []
+    const list: ProviderInfo[] = (await api.invoke(IPC.providersList)) ?? []
     setProviders(list)
     await fetchModels(true)
   }
@@ -73,7 +73,7 @@ export function ProviderPanel() {
     setBusy(true)
     setMsg('')
     try {
-      await api.invoke('providers:connect', selected, key.trim())
+      await api.invoke(IPC.providersConnect, selected, key.trim())
       if (selected === 'opencode') await patch({ apiKey: key.trim() })
       setKey('')
       await load()
@@ -88,7 +88,7 @@ export function ProviderPanel() {
     setBusy(true)
     setMsg('')
     try {
-      await api.invoke('providers:disconnect', selected)
+      await api.invoke(IPC.providersDisconnect, selected)
       await load()
     } catch (e: any) {
       setMsg(String(e?.message || e))

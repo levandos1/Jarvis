@@ -8,6 +8,8 @@ import { buildDocx } from '../src/main/docs/docx.ts'
 import { buildPptx } from '../src/main/docs/pptx.ts'
 import { readDocument } from '../src/main/docs/read.ts'
 import { editDocx, editPptx } from '../src/main/docs/edit.ts'
+import { attr, decode, encode, splitBody } from '../src/main/docs/xml.ts'
+import { imageSize } from '../src/main/docs/spec.ts'
 import { COURSEWORK, DECK } from './fixtures/docs-specs.mts'
 
 const dir = mkdtempSync(join(tmpdir(), 'jarvis-docs-'))
@@ -116,4 +118,30 @@ test('docx: figures get numbered captions and source lines', async () => {
   assert.match(t, /\[image\]/)
   assert.match(t, /Рисунок 1 – Солнечная станция/)
   assert.match(t, /Источник: Автор, CC BY 4\.0/)
+})
+
+test('xml/spec helpers: safe decode, control-char encode, body attrs, attr boundaries, JPEG padding', () => {
+  assert.equal(decode('&#x110000;'), '&#x110000;')
+  assert.equal(decode('&#55296;'), '&#55296;')
+  assert.equal(decode('A &amp; B'), 'A & B')
+  assert.equal(encode('ok\u0000\u000b&<>'), 'ok&amp;&lt;&gt;')
+  const sb = splitBody('<w:document><w:body w:foo="1"><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>')
+  assert.equal(sb.items.length, 1)
+  assert.equal(sb.items[0].kind, 'p')
+  assert.equal(attr('<tag myname="bad" name="a&amp;b"/>', 'name'), 'a&b')
+  // JPEG with 0xFF padding before SOF0 (16x12)
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x0c, 0x00, 0x10, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9])
+  assert.deepEqual(imageSize(jpg), { w: 16, h: 12, type: 'jpg' })
+  // Reject 0x0 JPEG
+  const zeroJpg = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9])
+  assert.equal(imageSize(zeroJpg), null)
+})
+
+test('docx: replace_text preserves literal $& and $1 patterns', async () => {
+  const p = join(dir, 'dollar.docx')
+  writeFileSync(p, await buildDocx({ title: 'Test', blocks: [{ type: 'paragraph', text: 'price is PLACEHOLDER today' }] }))
+  const out = join(dir, 'dollar-out.docx')
+  await editDocx(p, [{ op: 'replace_text', find: 'PLACEHOLDER', replace: '$& and $1' }], out, join(dir, 'bak'))
+  const t = await readDocument(out)
+  assert.match(t, /price is \$& and \$1 today/)
 })

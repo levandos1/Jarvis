@@ -320,20 +320,31 @@ function relinkMovedUvVenv(newDataDir: string): void {
   } catch {}
 }
 
-function copyTreeWithRobocopy(src: string, dst: string): void {
+function copyTreeWithRobocopy(src: string, dst: string): Promise<void> {
   mkdirSync(dst, { recursive: true })
-  const res = spawnSync(
-    'robocopy.exe',
-    [src, dst, '/E', '/COPY:DAT', '/SL', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
-    { windowsHide: true }
-  )
-  // robocopy exit codes 0-7 indicate success; >= 8 or spawn error indicates failure
-  if (res.error) {
-    throw new Error(`robocopy spawn failed for ${src}: ${res.error.message}`)
-  }
-  if (res.status === null || res.status >= 8) {
-    throw new Error(`robocopy failed (exit ${res.status}) for ${src}`)
-  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'robocopy.exe',
+      [src, dst, '/E', '/COPY:DAT', '/SL', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+      { windowsHide: true, stdio: 'ignore' }
+    )
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {}
+      reject(new Error(`robocopy timed out for ${src}`))
+    }, 10 * 60_000)
+    child.once('error', (err) => {
+      clearTimeout(timer)
+      reject(new Error(`robocopy spawn failed for ${src}: ${err.message}`))
+    })
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      // robocopy exit codes 0-7 indicate success; >= 8 or null indicates failure
+      if (code === null || code >= 8) reject(new Error(`robocopy failed (exit ${code}) for ${src}`))
+      else resolve()
+    })
+  })
 }
 
 async function copyDirRecursive(
@@ -361,8 +372,8 @@ async function copyDirRecursive(
       throw e
     }
     if (opts.isCloneDir && name.toLowerCase() === '.python' && st.isDirectory() && process.platform === 'win32') {
-      const approx = sumDirBytes(src, false)
-      copyTreeWithRobocopy(src, dst)
+      const approx = await sumDirBytesAsync(src, false)
+      await copyTreeWithRobocopy(src, dst)
       onBytes(approx)
       continue
     }
@@ -390,7 +401,7 @@ export async function migrateAppFolder(opts: {
   const emit = (p: StorageMoveProgress) => opts.onProgress?.(p)
   emit({ phase: 'preparing', copiedBytes: 0, totalBytes: 0, detail: 'Проверка места и прав…' })
 
-  const totalBytes = measureAppFolderBytes(opts.appDir, opts.oldDataDir, opts.configDir)
+  const totalBytes = await measureAppFolderBytesAsync(opts.appDir, opts.oldDataDir, opts.configDir)
   const freeBytes = getDriveFreeBytes(opts.newAppDir)
   const check = validateAppMoveTarget(opts.appDir, opts.oldDataDir, opts.newAppDir, totalBytes, freeBytes, opts.configDir)
   if (!check.ok) throw new Error(check.error)

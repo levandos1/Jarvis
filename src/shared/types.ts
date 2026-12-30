@@ -363,5 +363,41 @@ export const IPC = {
   toggleListen: 'listen:toggle',
   window: 'window:action',
   openPath: 'shell:openPath',
-  subtitle: 'hud:subtitle'
+  subtitle: 'hud:subtitle',
+  statusGet: 'status:get',
+  pythonCheck: 'python:check',
+  storageInfo: 'storage:info',
+  storagePick: 'storage:pick',
+  storageMove: 'storage:move',
+  appOpenLogs: 'app:openLogs',
+  appOpenUrl: 'app:openUrl',
+  appInfo: 'app:info',
+  updateState: 'update:state',
+  updateClose: 'update:close',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateInstall: 'update:install',
+  agentWake: 'agent:wake',
+  connectorsStatus: 'connectors:status',
+  connectorsAuth: 'connectors:auth',
+  connectorsReconnect: 'connectors:reconnect',
+  providersList: 'providers:list',
+  providersConnect: 'providers:connect',
+  providersDisconnect: 'providers:disconnect',
+  voiceExtra: 'voice:extra',
+  voicePreview: 'voice:preview',
+  ocrLangs: 'ocr:langs',
+  micLog: 'mic:log',
+  assetsChanged: 'assets:changed',
+  pythonChanged: 'python:changed',
+  storageProgress: 'storage:progress',
+  updateChanged: 'update:changed',
+  audioEarcon: 'audio:earcon',
+  overlayControl: 'overlay:control'
 } as const
+
+export interface JarvisApi {
+  invoke: (channel: string, ...args: any[]) => Promise<any>
+  send: (channel: string, ...args: any[]) => void
+  on: (channel: string, cb: (...args: any[]) => void) => () => void
+}

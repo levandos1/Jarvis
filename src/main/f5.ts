@@ -1,6 +1,6 @@
 import { spawn, ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { createServer } from 'net'
 import { app } from 'electron'
@@ -89,7 +89,15 @@ export class F5Sidecar extends EventEmitter {
     try {
       const userClone = join(dataDir(), 'clone')
       if (p.script.startsWith(userClone) && !existsSync(join(userClone, '.f5-installed.json'))) return false
-      return existsSync(p.python) && existsSync(p.script) && existsSync(p.refs) && readdirSync(p.refs).some((f) => f.endsWith('.wav'))
+      const voiceRoot = join(p.script, '..')
+      return (
+        existsSync(p.python) &&
+        existsSync(p.script) &&
+        existsSync(join(voiceRoot, 'f5_ru', 'model_v2.safetensors')) &&
+        existsSync(join(voiceRoot, 'f5_ru', 'vocab.txt')) &&
+        existsSync(p.refs) &&
+        readdirSync(p.refs).some((f) => f.endsWith('.wav'))
+      )
     } catch {
       return false
     }
@@ -111,17 +119,26 @@ export class F5Sidecar extends EventEmitter {
     const srcDir = join(process.resourcesPath, 'voice')
     const dstDir = join(dataDir(), 'clone')
     if (!existsSync(dstDir)) return
-    for (const name of ['f5_server.py', 'pronunciation.json']) {
+    const syncFile = (src: string, dst: string) => {
       try {
-        const src = join(srcDir, name)
-        const dst = join(dstDir, name)
-        if (!existsSync(src)) continue
+        if (!existsSync(src)) return
         const srcBuf = readFileSync(src)
         if (!existsSync(dst) || !readFileSync(dst).equals(srcBuf)) {
-          mkdirSync(dstDir, { recursive: true })
+          mkdirSync(join(dst, '..'), { recursive: true })
           copyFileSync(src, dst)
         }
       } catch {}
+    }
+    for (const name of ['f5_server.py', 'pronunciation.json', join('f5_ru', 'vocab.txt')]) {
+      syncFile(join(srcDir, name), join(dstDir, name))
+    }
+    const dstRefs = join(dstDir, 'refs')
+    const hasDstWav = existsSync(dstRefs) && readdirSync(dstRefs).some((f) => f.endsWith('.wav'))
+    if (!hasDstWav) {
+      const srcRefs = existsSync(join(srcDir, 'ref', 'ref_01.wav')) ? join(srcDir, 'ref') : join(srcDir, 'dataset')
+      for (const name of ['ref_01.wav', 'metadata.json']) {
+        syncFile(join(srcRefs, name), join(dstRefs, name))
+      }
     }
   }
 
@@ -207,14 +224,13 @@ export class F5Sidecar extends EventEmitter {
     this.proc = proc
     let log = ''
     const logFile = join(logDir(), 'clone.log')
-    try {
-      writeFileSync(logFile, `# ${new Date().toISOString()} ${p.python} ${p.script} --refs ${p.refs} --port ${this.port}\n`)
-    } catch {}
+    mkdirSync(logDir(), { recursive: true })
+    const logStream = createWriteStream(logFile, { flags: 'w', encoding: 'utf8' })
+    logStream.on('error', () => {})
+    logStream.write(`# ${new Date().toISOString()} ${p.python} ${p.script} --refs ${p.refs} --port ${this.port}\n`)
     const onData = (d: Buffer) => {
       log = (log + d.toString()).slice(-6000)
-      try {
-        appendFileSync(logFile, d)
-      } catch {}
+      logStream.write(d)
     }
     proc.stdout?.on('data', onData)
     proc.stderr?.on('data', onData)
@@ -223,6 +239,7 @@ export class F5Sidecar extends EventEmitter {
     })
     // 'close' fires after the stdio streams are drained, so the log really contains the failure reason
     proc.on('close', (code) => {
+      logStream.end()
       if (this.proc === proc) this.proc = null
       if (this.state !== 'off' && this.state !== 'ready') {
         const tail = log.split('\n').map((l) => l.trim()).filter((l) => l && !/FutureWarning|weights_only|torch\.load/.test(l)).slice(-4).join(' | ')

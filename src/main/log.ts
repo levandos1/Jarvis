@@ -1,25 +1,89 @@
 import { app } from 'electron'
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, type WriteStream } from 'fs'
 import { join } from 'path'
 
 /** Tees console output into %APPDATA%\Jarvis\logs\jarvis.log (rotated at 2 MB) so problems can be diagnosed after the fact. */
 let file = ''
+let oldFile = ''
+let stream: WriteStream | null = null
+let approxSize = 0
+let rotating = false
 
 export function logDir() {
   return join(app.getPath('userData'), 'logs')
+}
+
+function safeJson(a: unknown): string {
+  const seen = new WeakSet<object>()
+  try {
+    return JSON.stringify(a, (_k, v) => {
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return '[Circular]'
+        seen.add(v)
+      }
+      return v
+    })
+  } catch {
+    return String(a)
+  }
+}
+
+function openStream() {
+  stream = createWriteStream(file, { flags: 'a', encoding: 'utf8' })
+  stream.on('error', () => {})
+}
+
+function maybeRotate(extraBytes: number) {
+  approxSize += extraBytes
+  if (rotating || approxSize <= 2_000_000) return
+  rotating = true
+  try {
+    const prev = stream
+    stream = null
+    prev?.end(() => {
+      try {
+        if (existsSync(file)) renameSync(file, oldFile)
+      } catch {}
+      approxSize = 0
+      openStream()
+      rotating = false
+    })
+    if (!prev) {
+      approxSize = 0
+      openStream()
+      rotating = false
+    }
+  } catch {
+    rotating = false
+    if (!stream) openStream()
+  }
 }
 
 export function initLogging() {
   const dir = logDir()
   mkdirSync(dir, { recursive: true })
   file = join(dir, 'jarvis.log')
+  oldFile = join(dir, 'jarvis.old.log')
   try {
-    if (existsSync(file) && statSync(file).size > 2_000_000) renameSync(file, join(dir, 'jarvis.old.log'))
+    if (existsSync(file)) {
+      const sz = statSync(file).size
+      if (sz > 2_000_000) {
+        renameSync(file, oldFile)
+        approxSize = 0
+      } else {
+        approxSize = sz
+      }
+    }
   } catch {}
+  openStream()
   const write = (level: string, args: unknown[]) => {
     try {
-      const msg = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : JSON.stringify(a))).join(' ')
-      appendFileSync(file, `${new Date().toISOString()} ${level} ${msg}\n`)
+      const msg = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : safeJson(a))).join(' ')
+      const line = `${new Date().toISOString()} ${level} ${msg}\n`
+      if (stream) {
+        stream.write(line)
+        maybeRotate(Buffer.byteLength(line))
+      }
     } catch {}
   }
   for (const level of ['log', 'info', 'warn', 'error'] as const) {

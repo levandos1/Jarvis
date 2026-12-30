@@ -26,7 +26,6 @@ function Editor({ initial, onClose }: { initial: Partial<Routine>; onClose: () =
   const save = async () => {
     if (!canSave) return
     await api.invoke(IPC.routinesSave, { id: initial.id, name: name.trim(), phrases, steps: rows.map((r) => r.step) })
-    await useApp.getState().loadRoutines()
     onClose()
   }
   return (
@@ -173,10 +172,7 @@ export function RoutinesPage() {
                     </button>
                     <button
                       className="btn sm danger"
-                      onClick={async () => {
-                        await api.invoke(IPC.routinesDelete, r.id)
-                        await useApp.getState().loadRoutines()
-                      }}
+                      onClick={() => void api.invoke(IPC.routinesDelete, r.id)}
                     >
                       <Trash2 size={13} />
                     </button>

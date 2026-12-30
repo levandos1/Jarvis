@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Check, ExternalLink, LogIn, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import type { ConnectorConfig, ConnectorStatus } from '@shared/types'
 import { CATEGORY_LABEL, PRESETS, connectorId, fromPreset, type ConnectorPreset, type PresetCategory } from '@shared/connectors'
-import { api } from '../api'
+import { api, IPC } from '../api'
 import { useApp, useT } from '../store'
 import { openUrl } from './ProviderPanel'
 
@@ -23,7 +23,7 @@ export function ConnectorsPanel() {
   const [q, setQ] = useState('')
   const [cat, setCat] = useState<PresetCategory | 'all'>('all')
 
-  const refresh = async () => setStatus((await api.invoke('connectors:status')) ?? {})
+  const refresh = async () => setStatus((await api.invoke(IPC.connectorsStatus)) ?? {})
   // the agent restarts when connectors change: poll until the servers have settled
   useEffect(() => {
     if (agent !== 'ready') return
@@ -40,7 +40,7 @@ export function ConnectorsPanel() {
     setBusy(c.id)
     setMsg(t('conn.signingIn'))
     try {
-      const r: ConnectorStatus = await api.invoke('connectors:auth', c.id)
+      const r: ConnectorStatus = await api.invoke(IPC.connectorsAuth, c.id)
       setMsg(r.status === 'connected' ? t('conn.signedIn') : r.error || r.status)
     } catch (e: any) {
       setMsg(String(e?.message || e).replace(/^Error invoking remote method '[^']+': /, ''))
@@ -51,7 +51,7 @@ export function ConnectorsPanel() {
   const reconnect = async (c: ConnectorConfig) => {
     setBusy(c.id)
     try {
-      setStatus((await api.invoke('connectors:reconnect', c.id)) ?? {})
+      setStatus((await api.invoke(IPC.connectorsReconnect, c.id)) ?? {})
     } catch (e: any) {
       setMsg(String(e?.message || e))
     }

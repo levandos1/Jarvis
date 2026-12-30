@@ -93,17 +93,40 @@ export function inlineRuns(s: string): { text: string; bold?: boolean; italic?: 
 
 /** width/height of a PNG / JPEG / GIF / BMP from its header (no image library needed) */
 export function imageSize(b: Buffer): { w: number; h: number; type: 'png' | 'jpg' | 'gif' | 'bmp' } | null {
-  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), type: 'png' }
-  if (b.length > 10 && b.toString('ascii', 0, 3) === 'GIF') return { w: b.readUInt16LE(6), h: b.readUInt16LE(8), type: 'gif' }
-  if (b.length > 26 && b.toString('ascii', 0, 2) === 'BM') return { w: b.readInt32LE(18), h: Math.abs(b.readInt32LE(22)), type: 'bmp' }
-  if (b[0] === 0xff && b[1] === 0xd8) {
+  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) {
+    const w = b.readUInt32BE(16)
+    const h = b.readUInt32BE(20)
+    return w > 0 && h > 0 ? { w, h, type: 'png' } : null
+  }
+  if (b.length > 10 && b.toString('ascii', 0, 3) === 'GIF') {
+    const w = b.readUInt16LE(6)
+    const h = b.readUInt16LE(8)
+    return w > 0 && h > 0 ? { w, h, type: 'gif' } : null
+  }
+  if (b.length > 26 && b.toString('ascii', 0, 2) === 'BM') {
+    const w = b.readInt32LE(18)
+    const h = Math.abs(b.readInt32LE(22))
+    return w > 0 && h > 0 ? { w, h, type: 'bmp' } : null
+  }
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
     let o = 2
-    while (o + 9 < b.length) {
+    while (o + 1 < b.length) {
       if (b[o] !== 0xff) return null
-      const marker = b[o + 1]
-      const len = b.readUInt16BE(o + 2)
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { h: b.readUInt16BE(o + 5), w: b.readUInt16BE(o + 7), type: 'jpg' }
-      o += 2 + len
+      while (o < b.length && b[o] === 0xff) o++
+      if (o >= b.length) return null
+      const marker = b[o++]
+      if (marker === 0xd9 || marker === 0xda) return null // EOI / SOS before SOF
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue // standalone markers
+      if (o + 1 >= b.length) return null
+      const len = b.readUInt16BE(o)
+      if (len < 2 || o + len > b.length) return null
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (o + 7 > b.length) return null
+        const h = b.readUInt16BE(o + 3)
+        const w = b.readUInt16BE(o + 5)
+        return w > 0 && h > 0 ? { w, h, type: 'jpg' } : null
+      }
+      o += len
     }
   }
   return null

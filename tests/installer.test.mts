@@ -154,8 +154,13 @@ test('assets-check validates files and skips complete resources in temp dir', ()
     // Packaged mode strictly ignores dev checkout for F5
     const devFake = (rel: string) => (rel === 'voice/f5_ru/model_v2.safetensors' ? join(tmp, 'dev', 'voice', 'f5_ru', 'model_v2.safetensors') : null)
     mkdirSync(join(tmp, 'dev', 'voice', '.venv', 'Scripts'), { recursive: true })
+    mkdirSync(join(tmp, 'dev', 'voice', 'f5_ru'), { recursive: true })
+    mkdirSync(join(tmp, 'dev', 'voice', 'ref'), { recursive: true })
     writeFileSync(join(tmp, 'dev', 'voice', 'f5_server.py'), '# fake')
     writeFileSync(join(tmp, 'dev', 'voice', '.venv', 'Scripts', 'python.exe'), 'fake')
+    assert.equal(isF5Installed(tmp, { packaged: false, resolveBundled: devFake }), false)
+    writeFileSync(join(tmp, 'dev', 'voice', 'f5_ru', 'vocab.txt'), 'a\n')
+    writeFileSync(join(tmp, 'dev', 'voice', 'ref', 'ref_01.wav'), Buffer.alloc(64))
     assert.equal(isF5Installed(tmp, { packaged: true, resolveBundled: devFake }), false)
     assert.equal(isF5Installed(tmp, { packaged: false, resolveBundled: devFake }), true)
 

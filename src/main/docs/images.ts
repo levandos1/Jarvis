@@ -5,8 +5,10 @@ import { net } from 'electron'
 import { mkdirSync, writeFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { imageSize } from './spec'
+import { decode } from './xml'
 
-const UA = 'JarvisAssistant/1.2 (https://github.com/levandos1/jarvis-agent)'
+const UA = 'JarvisAssistant/1.7 (https://github.com/levandos1/jarvis-agent)'
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
 export interface FoundImage {
   path: string
@@ -20,7 +22,7 @@ export interface FoundImage {
   credit: string
 }
 
-const strip = (s = '') => s.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
+const strip = (s = '') => decode(s.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')).replace(/\s+/g, ' ').trim()
 /** 'A / /B / C;' → 'A / B', at most ~60 chars, cut at a separator */
 function cleanAuthor(a: string) {
   const parts = a.split(/\s*[/;|]\s*/).map((x) => x.trim().replace(/[,.;:]+$/, '')).filter(Boolean)
@@ -34,9 +36,12 @@ function cleanAuthor(a: string) {
 const FREE = /^(public domain|pd|cc0|cc[- ]by(?:[- ]sa)?(?:[- ][\d.]+)?)/i
 
 async function getJson(url: string) {
-  const r = await net.fetch(url, { headers: { 'user-agent': UA } })
+  if (!url.startsWith('https://')) throw new Error(`disallowed image API URL: ${url}`)
+  const r = await net.fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15_000) })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return r.json() as Promise<any>
+  const buf = Buffer.from(await r.arrayBuffer())
+  if (buf.length > MAX_IMAGE_BYTES) throw new Error('response too large')
+  return JSON.parse(buf.toString('utf8')) as any
 }
 
 type Candidate = Omit<FoundImage, 'path' | 'width' | 'height'> & { url: string; w: number; h: number }
@@ -105,9 +110,13 @@ export async function searchImages(query: string, dir: string, o: { count?: numb
   for (const c of cands) {
     if (out.length >= want) break
     try {
-      const r = await net.fetch(c.url, { headers: { 'user-agent': UA } })
+      if (!c.url.startsWith('https://')) continue
+      const r = await net.fetch(c.url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15_000) })
       if (!r.ok) continue
+      const cl = Number(r.headers.get('content-length') || 0)
+      if (cl > MAX_IMAGE_BYTES) continue
       const buf = Buffer.from(await r.arrayBuffer())
+      if (buf.length > MAX_IMAGE_BYTES) continue
       const sz = imageSize(buf)
       if (!sz || (sz.type !== 'jpg' && sz.type !== 'png')) continue
       let p = join(dir, `${slug}-${out.length + 1}.${sz.type}`)

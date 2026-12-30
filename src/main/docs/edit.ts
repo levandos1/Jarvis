@@ -44,19 +44,20 @@ function replaceIn(p: string, find: string, rep: string, all: boolean): { xml: s
     const parts = t.split(ef)
     const k = all ? parts.length - 1 : 1
     n += k
-    return a.replace('<w:t>', '<w:t xml:space="preserve">') + (all ? parts.join(encode(rep)) : t.replace(ef, encode(rep))) + b
+    return a.replace('<w:t>', '<w:t xml:space="preserve">') + (all ? parts.join(encode(rep)) : t.replace(ef, () => encode(rep))) + b
   })
   const occurrences = full.split(find).length - 1
   if (n >= (all ? occurrences : 1)) return { xml: local, n }
   // 2) the match spans runs → merge the paragraph into one run (keeps paragraph style and the first run's formatting)
   const k = all ? occurrences : 1
-  return { xml: rewrite(p, all ? full.split(find).join(rep) : full.replace(find, rep)), n: k }
+  return { xml: rewrite(p, all ? full.split(find).join(rep) : full.replace(find, () => rep)), n: k }
 }
 
+let backupSeq = 0
 function backup(path: string, backupDir: string) {
   mkdirSync(backupDir, { recursive: true })
-  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  const b = join(backupDir, `${basename(path, extname(path))}.${ts}${extname(path)}`)
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23)
+  const b = join(backupDir, `${basename(path, extname(path))}.${ts}-${++backupSeq}${extname(path)}`)
   copyFileSync(path, b)
   return b
 }
@@ -154,16 +155,17 @@ export async function editPptx(path: string, ops: EditOp[], outPath: string, bac
     for (const f of files) {
       let xml = await zip.file(f)!.async('string')
       const before = xml
-      xml = xml.replace(/<a:p>[\s\S]*?<\/a:p>/g, (p) => {
+      xml = xml.replace(/<a:p(?:\s[^>]*)?>[\s\S]*?<\/a:p>/g, (p) => {
         if (!o.all && n) return p
         const full = aText(p)
         if (!full.includes(o.find!)) return p
         const ef = encode(o.find!)
+        const rep = o.replace ?? ''
         let local = 0
-        const swapped = p.replace(/(<a:t>)([\s\S]*?)(<\/a:t>)/g, (m, a, t, b) => {
+        const swapped = p.replace(/(<a:t(?:\s[^>]*)?>)([\s\S]*?)(<\/a:t>)/g, (m, a, t, b) => {
           if ((!o.all && local) || !t.includes(ef)) return m
           local += o.all ? t.split(ef).length - 1 : 1
-          return a + (o.all ? t.split(ef).join(encode(o.replace ?? '')) : t.replace(ef, encode(o.replace ?? ''))) + b
+          return a + (o.all ? t.split(ef).join(encode(rep)) : t.replace(ef, () => encode(rep))) + b
         })
         if (local) {
           n += local
@@ -173,13 +175,14 @@ export async function editPptx(path: string, ops: EditOp[], outPath: string, bac
         const rPr = /<a:rPr[^>]*\/>|<a:rPr[^>]*>[\s\S]*?<\/a:rPr>/.exec(p)?.[0] ?? ''
         const pPr = /<a:pPr[^>]*\/>|<a:pPr[^>]*>[\s\S]*?<\/a:pPr>/.exec(p)?.[0] ?? ''
         n += 1
-        return `<a:p>${pPr}<a:r>${rPr}<a:t>${encode(o.all ? full.split(o.find!).join(o.replace ?? '') : full.replace(o.find!, o.replace ?? ''))}</a:t></a:r></a:p>`
+        return `<a:p>${pPr}<a:r>${rPr}<a:t>${encode(o.all ? full.split(o.find!).join(rep) : full.replace(o.find!, () => rep))}</a:t></a:r></a:p>`
       })
       if (xml !== before) zip.file(f, xml)
     }
     done.push(`replaced "${o.find.slice(0, 40)}" ×${n}`)
   }
   const bak = outPath === path ? backup(path, backupDir) : ''
+  mkdirSync(dirname(outPath), { recursive: true })
   writeFileSync(outPath, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
   return `${done.join('; ')} → ${outPath}${bak ? ` (backup: ${bak})` : ''}`
 }

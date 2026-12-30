@@ -101,7 +101,7 @@ function Overlay() {
     const offS = api.on(IPC.settingsChanged, apply)
     const off1 = api.on(IPC.highlight, (list: HighlightTarget[]) => setTargets(list))
     const off2 = api.on(IPC.highlightClear, () => setTargets([]))
-    const off3 = api.on('overlay:control', (on: boolean, hint: string, primary: boolean) => setControl({ on, hint, primary }))
+    const off3 = api.on(IPC.overlayControl, (on: boolean, hint: string, primary: boolean) => setControl({ on, hint, primary }))
     return () => {
       off1()
       off2()

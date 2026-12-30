@@ -254,7 +254,7 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
-    return api.on('update:changed', (u: UpdateState) => setUpd(u))
+    return api.on(IPC.updateChanged, (u: UpdateState) => setUpd(u))
   }, [])
   useEffect(() => {
     if (tab !== 'listening' || mics.length > 0) return
@@ -285,20 +285,20 @@ export function SettingsPage() {
       void loadStorage()
       if (!ocrLoadedRef.current) {
         ocrLoadedRef.current = true
-        void api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
+        void api.invoke(IPC.ocrLangs).then((l: string) => setOcr(l || ''))
       }
     }
     if (tab === 'agent' || tab === 'connectors') {
-      void api.invoke('agent:wake') // provider / connector lists need the agent server
+      void api.invoke(IPC.agentWake) // provider / connector lists need the agent server
     }
     if (tab === 'about') {
-      void api.invoke('app:info').then((i: any) => setInfo(i))
-      void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
+      void api.invoke(IPC.appInfo).then((i: any) => setInfo(i))
+      void api.invoke(IPC.updateState).then((u: UpdateState) => setUpd(u))
     }
   }, [tab, loadStorage])
   useEffect(() => {
     if (tab !== 'voice' && tab !== 'models') return
-    void api.invoke('voice:extra').then((v: any) => setExtra(v ?? []))
+    void api.invoke(IPC.voiceExtra).then((v: any) => setExtra(v ?? []))
   }, [tab, assets])
 
   const voices = assets.filter((a) => a.kind === 'tts' && a.id !== 'piper-runtime' && a.id !== 'f5-jarvis-voice' && a.installed)
@@ -318,7 +318,7 @@ export function SettingsPage() {
       ['whisper-turbo', 'turbo']
     ] as [Settings['sttModel'], string][]
   ).filter(([id]) => assets.some((a) => a.id === id && a.installed))
-  const preview = (voice: string, text: string) => api.invoke('voice:preview', text, voice)
+  const preview = (voice: string, text: string) => api.invoke(IPC.voicePreview, text, voice)
 
   const modelList = models.length ? models : []
   const cur = TABS.find((x) => x.id === tab)!
@@ -705,7 +705,7 @@ export function SettingsPage() {
                                 setMoveErr('')
                                 setMovingStorage(true)
                                 try {
-                                  await api.invoke('storage:move', moveTarget)
+                                  await api.invoke(IPC.storageMove, moveTarget)
                                 } catch (e: any) {
                                   const msg = String(e?.message || e)
                                   setMoveErr(
@@ -750,7 +750,7 @@ export function SettingsPage() {
                           title={!storage.isPackaged ? t('storage.packagedOnly') : undefined}
                           onClick={async () => {
                             setMoveErr('')
-                            const pick = await api.invoke('storage:pick')
+                            const pick = await api.invoke(IPC.storagePick)
                             if (!pick || pick.canceled) return
                             if (pick.error) {
                               setMoveErr(
@@ -888,17 +888,17 @@ export function SettingsPage() {
                 )}
                 <div style={{ display: 'flex', gap: 10, padding: '4px 18px 14px', flexWrap: 'wrap' }}>
                   {upd?.status === 'available' && (
-                    <button className="btn sm primary" onClick={() => api.invoke('update:download')}>
+                    <button className="btn sm primary" onClick={() => api.invoke(IPC.updateDownload)}>
                       <Download size={14} /> {t('upd.download')}
                     </button>
                   )}
                   {upd?.status === 'downloaded' && (
-                    <button className="btn sm primary" onClick={() => api.invoke('update:install')}>
+                    <button className="btn sm primary" onClick={() => api.invoke(IPC.updateInstall)}>
                       {t('upd.install')}
                     </button>
                   )}
                   {upd?.status !== 'downloading' && upd?.status !== 'downloaded' && (
-                    <button className="btn sm" disabled={upd?.status === 'checking'} onClick={() => api.invoke('update:check')}>
+                    <button className="btn sm" disabled={upd?.status === 'checking'} onClick={() => api.invoke(IPC.updateCheck)}>
                       {upd?.status === 'checking' ? t('upd.checking') : t('upd.check')}
                     </button>
                   )}
@@ -935,7 +935,7 @@ export function SettingsPage() {
                   </div>
                 )}
                 <div style={{ display: 'flex', gap: 10, padding: '4px 18px 16px', flexWrap: 'wrap' }}>
-                  <button className="btn sm" onClick={() => api.invoke('app:openLogs')}>
+                  <button className="btn sm" onClick={() => api.invoke(IPC.appOpenLogs)}>
                     {t('settings.openLogs')}
                   </button>
                   <button className="btn sm" onClick={() => info && navigator.clipboard.writeText(JSON.stringify(info, null, 2))}>

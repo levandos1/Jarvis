@@ -75,8 +75,8 @@ export const useApp = create<AppState>((set, get) => ({
   loadRoutines: async () => set({ routines: (await api.invoke(IPC.routines)) ?? [] }),
   loadMemory: async () => set({ memory: (await api.invoke(IPC.memory)) ?? [] }),
   loadAssets: async () => set({ assets: (await api.invoke(IPC.modelAssets)) ?? [] }),
-  loadPython: async () => set({ python: (await api.invoke('python:check')) ?? null }),
-  loadStorage: async () => set({ storage: (await api.invoke('storage:info')) ?? null }),
+  loadPython: async () => set({ python: (await api.invoke(IPC.pythonCheck)) ?? null }),
+  loadStorage: async () => set({ storage: (await api.invoke(IPC.storageInfo)) ?? null }),
   dismissPythonPrompt: () => set({ pythonDismissed: true }),
   fetchModels: async (all) => set({ models: (await api.invoke(IPC.models, all)) ?? [] }),
   downloadAssets: async (ids, opts) => {
@@ -103,7 +103,7 @@ export function upsertChat(list: ChatItem[], item: ChatItem): ChatItem[] {
 export async function bootstrap(opts: { chat?: boolean } = {}) {
   const st = useApp
   const settings: Settings = (await api.invoke(IPC.settingsGet)) ?? DEFAULT_SETTINGS
-  const status: AppStatus = (await api.invoke('status:get')) ?? baseStatus
+  const status: AppStatus = (await api.invoke(IPC.statusGet)) ?? baseStatus
   st.setState({ settings, status, ready: true })
   api.on(IPC.settingsChanged, (s: Settings) => st.setState({ settings: s }))
   api.on(IPC.status, (s: AppStatus) => st.setState({ status: s }))
@@ -114,9 +114,9 @@ export async function bootstrap(opts: { chat?: boolean } = {}) {
   api.on(IPC.permission, (r: PermissionRequest) => st.setState((s) => ({ permissions: [...s.permissions.filter((p) => p.id !== r.id), r] })))
   api.on(IPC.permissionClose, (id: string) => st.setState((s) => ({ permissions: s.permissions.filter((p) => p.id !== id) })))
   api.on(IPC.modelProgress, (p: SetupProgress) => st.setState((s) => ({ progress: { ...s.progress, [p.id]: p } })))
-  api.on('assets:changed', (assets: any) => st.setState({ assets }))
-  api.on('python:changed', (python: PythonStatus) => st.setState({ python }))
-  api.on('storage:progress', (storageMove: StorageMoveProgress) => st.setState({ storageMove }))
+  api.on(IPC.assetsChanged, (assets: any) => st.setState({ assets }))
+  api.on(IPC.pythonChanged, (python: PythonStatus) => st.setState({ python }))
+  api.on(IPC.storageProgress, (storageMove: StorageMoveProgress) => st.setState({ storageMove }))
   if (opts.chat) {
     api.on(IPC.chat, (item: ChatItem) => st.setState((s) => ({ chat: upsertChat(s.chat, item), partial: item.kind === 'user' ? '' : s.partial })))
     api.on(IPC.chatReset, () => void st.getState().loadChat())

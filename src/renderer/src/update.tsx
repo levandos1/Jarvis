@@ -17,17 +17,17 @@ function UpdateCard() {
   const [u, setU] = useState<UpdateState | null>(null)
   const [s, setS] = useState<Settings | null>(null)
   useEffect(() => {
-    void api.invoke('update:state').then(setU)
+    void api.invoke(IPC.updateState).then(setU)
     void api.invoke(IPC.settingsGet).then((x: Settings) => {
       setS(x)
       applyTheme(x.accent, 'dark')
     })
-    return api.on('update:changed', setU)
+    return api.on(IPC.updateChanged, setU)
   }, [])
   if (!u || !s) return null
   const ru = s.interfaceLang === 'ru' || (s.interfaceLang !== 'en' && navigator.language.startsWith('ru'))
   const L = (r: string, e: string) => (ru ? r : e)
-  const close = () => api.invoke('update:close')
+  const close = () => api.invoke(IPC.updateClose)
   const st = u.status
 
   const title =
@@ -79,7 +79,7 @@ function UpdateCard() {
               <button className="btn" onClick={close}>
                 {L('Позже', 'Later')}
               </button>
-              <button className="btn primary" onClick={() => api.invoke('update:download')}>
+              <button className="btn primary" onClick={() => api.invoke(IPC.updateDownload)}>
                 {L('Обновить', 'Update')}
               </button>
             </>
@@ -94,7 +94,7 @@ function UpdateCard() {
               <button className="btn" onClick={close}>
                 {L('При выходе', 'On exit')}
               </button>
-              <button className="btn primary" onClick={() => api.invoke('update:install')}>
+              <button className="btn primary" onClick={() => api.invoke(IPC.updateInstall)}>
                 {L('Перезапустить', 'Restart now')}
               </button>
             </>

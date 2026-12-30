@@ -13,7 +13,7 @@ export const dataDir = () => storageDirOverride || app.getPath('userData')
 
 function readJson<T>(file: string, fallback: T): T {
   try {
-    if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as T
+    if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as T
   } catch (e) {
     console.error('[store] failed to read', file, e)
   }
@@ -24,7 +24,18 @@ function writeJson(file: string, data: unknown) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = file + '.tmp'
   writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
-  renameSync(tmp, file)
+  for (let i = 0; ; i++) {
+    try {
+      renameSync(tmp, file)
+      return
+    } catch (e: any) {
+      if (i >= 2 || (e?.code !== 'EPERM' && e?.code !== 'EBUSY')) throw e
+      const waitUntil = Date.now() + 25 * (i + 1)
+      while (Date.now() < waitUntil) {
+        // brief retry for transient Windows AV/indexer lock on atomic rename
+      }
+    }
+  }
 }
 
 class JsonStore<T> extends EventEmitter {
@@ -45,7 +56,12 @@ class JsonStore<T> extends EventEmitter {
 export class SettingsStore extends JsonStore<Settings> {
   constructor() {
     super(join(configDir(), 'settings.json'), { ...DEFAULT_SETTINGS })
-    this.data = { ...DEFAULT_SETTINGS, ...this.data }
+    this.data = {
+      ...DEFAULT_SETTINGS,
+      ...this.data,
+      customProvider: { ...DEFAULT_SETTINGS.customProvider, ...(this.data?.customProvider ?? {}) },
+      freeBlocked: { ...DEFAULT_SETTINGS.freeBlocked, ...(this.data?.freeBlocked ?? {}) }
+    }
     const legacyRuVoices = new Set([
       'ru_RU-denis-medium',
       'ru_RU-dmitri-medium',
@@ -67,7 +83,12 @@ export class SettingsStore extends JsonStore<Settings> {
     return this.data
   }
   set(patch: Partial<Settings>): Settings {
-    this.data = { ...this.data, ...patch }
+    this.data = {
+      ...this.data,
+      ...patch,
+      customProvider: patch.customProvider ? { ...this.data.customProvider, ...patch.customProvider } : this.data.customProvider,
+      freeBlocked: patch.freeBlocked ? { ...patch.freeBlocked } : this.data.freeBlocked
+    }
     this.save()
     return this.data
   }
@@ -145,7 +166,7 @@ export class RoutineStore extends JsonStore<Routine[]> {
       this.save()
       return existing
     }
-    const created: Routine = { id: 'r' + now.toString(36), name: r.name, phrases: r.phrases, steps: r.steps, createdAt: now, updatedAt: now }
+    const created: Routine = { id: 'r' + now.toString(36) + Math.random().toString(36).slice(2, 5), name: r.name, phrases: r.phrases, steps: r.steps, createdAt: now, updatedAt: now }
     this.data.push(created)
     this.save()
     return created
@@ -174,7 +195,7 @@ export class ThreadStore extends JsonStore<ThreadState> {
   }
   add(sessionId: string, title = ''): Thread {
     const now = Date.now()
-    const t: Thread = { id: 't' + now.toString(36), sessionId, title, createdAt: now, updatedAt: now }
+    const t: Thread = { id: 't' + now.toString(36) + Math.random().toString(36).slice(2, 5), sessionId, title, createdAt: now, updatedAt: now }
     this.data.threads.push(t)
     this.data.currentId = t.id
     this.save()

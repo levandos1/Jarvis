@@ -166,13 +166,18 @@ export function isFileValid(filePath: string): boolean {
 export function isF5Installed(base: string, opts?: AssetCheckOptions): boolean {
   const userClone = join(base, 'clone')
   const ckpt = join(userClone, 'f5_ru', 'model_v2.safetensors')
+  const vocab = join(userClone, 'f5_ru', 'vocab.txt')
+  const refs = join(userClone, 'refs')
   try {
     if (
       existsSync(join(userClone, '.f5-installed.json')) &&
       existsSync(join(userClone, 'f5_server.py')) &&
       existsSync(join(userClone, 'venv', 'Scripts', 'python.exe')) &&
       existsSync(ckpt) &&
-      statSync(ckpt).size === F5_MODEL_BYTES
+      statSync(ckpt).size === F5_MODEL_BYTES &&
+      existsSync(vocab) &&
+      existsSync(refs) &&
+      readdirSync(refs).some((f) => f.endsWith('.wav'))
     ) {
       return true
     }
@@ -181,7 +186,14 @@ export function isF5Installed(base: string, opts?: AssetCheckOptions): boolean {
     const devModel = opts.resolveBundled('voice/f5_ru/model_v2.safetensors')
     if (devModel) {
       const devVoice = dirname(dirname(devModel))
-      return existsSync(join(devVoice, 'f5_server.py')) && existsSync(join(devVoice, '.venv', 'Scripts', 'python.exe'))
+      const devVocab = join(devVoice, 'f5_ru', 'vocab.txt')
+      const hasWav = (d: string) => existsSync(d) && readdirSync(d).some((f) => f.endsWith('.wav'))
+      return (
+        existsSync(join(devVoice, 'f5_server.py')) &&
+        existsSync(join(devVoice, '.venv', 'Scripts', 'python.exe')) &&
+        existsSync(devVocab) &&
+        (hasWav(join(devVoice, 'dataset')) || hasWav(join(devVoice, 'ref')))
+      )
     }
   }
   return false

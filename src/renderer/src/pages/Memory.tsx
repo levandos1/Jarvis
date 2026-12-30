@@ -8,12 +8,10 @@ export function MemoryPage() {
   const { t } = useT()
   const memory = useApp((s) => s.memory)
   const [text, setText] = useState('')
-  const reload = () => useApp.getState().loadMemory()
   const add = async () => {
     if (!text.trim()) return
     await api.invoke(IPC.memoryAdd, text.trim())
     setText('')
-    await reload()
   }
   return (
     <div className="page">
@@ -51,19 +49,13 @@ export function MemoryPage() {
                     className="icon-btn"
                     title="pin"
                     style={{ color: m.pinned ? 'var(--accent)' : undefined }}
-                    onClick={async () => {
-                      await api.invoke(IPC.memoryPin, m.id, !m.pinned)
-                      await reload()
-                    }}
+                    onClick={() => void api.invoke(IPC.memoryPin, m.id, !m.pinned)}
                   >
                     {m.pinned ? <PinOff size={15} /> : <Pin size={15} />}
                   </button>
                   <button
                     className="icon-btn"
-                    onClick={async () => {
-                      await api.invoke(IPC.memoryDelete, m.id)
-                      await reload()
-                    }}
+                    onClick={() => void api.invoke(IPC.memoryDelete, m.id)}
                   >
                     <Trash2 size={15} />
                   </button>

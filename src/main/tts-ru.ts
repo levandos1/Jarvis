@@ -1,60 +1,25 @@
+import pronunciationRaw from '../../voice/pronunciation.json'
+
 /**
  * Pure Russian text preprocessor for Piper (espeak-ng).
  * Piper reads `+` stress markers literally as "плюс", so pronunciation entries omit `+`
  * and any stray stress marks attached to Cyrillic letters are stripped.
  */
 
-export const RU_PRONUNCIATION_MAP: Record<string, string> = {
-  Jarvis: 'Джарвис',
-  jarvis: 'джарвис',
-  JARVIS: 'Джарвис',
-  Python: 'Пайтон',
-  python: 'пайтон',
-  API: 'эй-пи-ай',
-  GPU: 'джи-пи-ю',
-  CPU: 'си-пи-ю',
-  RAM: 'оперативная память',
-  VRAM: 'видеопамять',
-  PDF: 'пи-ди-эф',
-  URL: 'ю-эр-эль',
-  HTML: 'эйч-ти-эм-эль',
-  CSS: 'си-эс-эс',
-  JSON: 'джейсон',
-  Windows: 'Виндоус',
-  Google: 'Гугл',
-  GitHub: 'ГитХаб',
-  Telegram: 'Телеграм',
-  Discord: 'Дискорд',
-  YouTube: 'Ютуб',
-  Chrome: 'Хром',
-  Spotify: 'Спотифай',
-  OpenAI: 'ОупенЭйАй',
-  OK: 'окей',
-  ok: 'окей',
-  'Wi-Fi': 'вай-фай',
-  Steam: 'Стим',
-  'VS Code': 'Ви-Эс Код',
-  Firefox: 'Файрфокс',
-  Edge: 'Эдж',
-  WhatsApp: 'Вотсап',
-  Notion: 'Ноушен',
-  Obsidian: 'Обсидиан',
-  Excel: 'Эксель',
-  Word: 'Ворд',
-  PowerPoint: 'ПауэрПоинт',
-  Bluetooth: 'Блютуз',
-  ChatGPT: 'Чат-Джи-Пи-Ти',
-  Claude: 'Клод',
-  Gemini: 'Джемини',
-  VPN: 'ви-пи-эн'
-}
+export const RU_PRONUNCIATION_MAP: Record<string, string> = Object.fromEntries(
+  Object.entries(pronunciationRaw).map(([k, v]) => [k, v.replace(/\+/g, '')])
+)
+
+const RU_PRONUNCIATION_LOWER: Record<string, string> = Object.fromEntries(
+  Object.entries(RU_PRONUNCIATION_MAP).map(([k, v]) => [k.toLowerCase(), v])
+)
 
 const PRONUNCIATION_REGEX = new RegExp(
   `(?<![A-Za-z])(${Object.keys(RU_PRONUNCIATION_MAP)
     .sort((a, b) => b.length - a.length)
     .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|')})(?![A-Za-z])`,
-  'g'
+  'gi'
 )
 
 const UNITS_M = ['', 'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять']
@@ -133,7 +98,7 @@ export function intToRussianWords(n: number, feminine = false): string {
 }
 
 function decimalToRussianWords(sign: string, intStr: string, fracStr: string): string {
-  const prefix = sign === '-' ? 'минус ' : ''
+  const prefix = sign === '-' ? 'минус ' : sign === '+' ? 'плюс ' : ''
   const intVal = parseInt(intStr, 10)
   const intWords = intToRussianWords(intVal, true)
   const intUnit = pluralRu(intVal, 'целая', 'целых', 'целых')
@@ -153,12 +118,20 @@ function decimalToRussianWords(sign: string, intStr: string, fracStr: string): s
 }
 
 function numberWordsForPercent(raw: string): string {
-  const m = /^(-?)(\d+)(?:[.,](\d+))?$/.exec(raw)
+  const m = /^([+\-]?)(\d+)(?:[.,](\d+))?$/.exec(raw)
   if (!m) return raw
   const [, sign, intStr, fracStr] = m
   if (fracStr) return `${decimalToRussianWords(sign, intStr, fracStr)} процента`
-  const n = parseInt(sign + intStr, 10)
-  return `${intToRussianWords(n)} ${pluralRu(n, 'процент', 'процента', 'процентов')}`
+  const n = parseInt(intStr, 10)
+  const prefix = sign === '-' ? 'минус ' : sign === '+' ? 'плюс ' : ''
+  return `${prefix}${intToRussianWords(n)} ${pluralRu(n, 'процент', 'процента', 'процентов')}`
+}
+
+function signedIntToRussianWords(sign: string, digits: string): string {
+  const n = parseInt(digits, 10)
+  if (sign === '-') return n === 0 ? 'минус ноль' : `минус ${intToRussianWords(n)}`
+  if (sign === '+') return `плюс ${intToRussianWords(n)}`
+  return intToRussianWords(n)
 }
 
 export function normalizeNumbersRu(text: string): string {
@@ -173,31 +146,39 @@ export function normalizeNumbersRu(text: string): string {
     return `${hPart} ${intToRussianWords(min, true)} ${pluralRu(min, 'минута', 'минуты', 'минут')}`
   })
 
-  // 2. Percent
-  out = out.replace(/(?<![\p{L}\d])(-?\d+(?:[.,]\d+)?)\s*%/gu, (_m, num: string) => numberWordsForPercent(num))
-
-  // 3. Numeric ranges (e.g. 5-10, -5–10, 10—20)
+  // 2. Percent ranges (e.g. 10-20%)
   out = out.replace(
-    /(?<![\p{L}\d.,])(-?\d+)\s*([-–—])\s*(-?\d+)(?![\p{L}\d.,])/gu,
-    (_m, a: string, _dash: string, b: string) => `${intToRussianWords(parseInt(a, 10))} — ${intToRussianWords(parseInt(b, 10))}`
+    /(?<![\p{L}\d.,])([+\-]?)(\d+)\s*([-–—])\s*([+\-]?)(\d+)\s*%/gu,
+    (_m, sa: string, a: string, _dash: string, sb: string, b: string) =>
+      `${signedIntToRussianWords(sa, a)} — ${numberWordsForPercent(sb + b)}`
   )
 
-  // 4. Decimals (explicitly preserve minus for values like -0.5)
+  // 3. Percent
+  out = out.replace(/(?<![\p{L}\d])([+\-]?\d+(?:[.,]\d+)?)\s*%/gu, (_m, num: string) => numberWordsForPercent(num))
+
+  // 4. Numeric ranges (e.g. 5-10, -5–10, 10—20)
   out = out.replace(
-    /(?<![\p{L}\d])(-?)(\d+)[.,](\d+)(?![\p{L}\d])/gu,
+    /(?<![\p{L}\d.,])([+\-]?)(\d+)\s*([-–—])\s*([+\-]?)(\d+)(?![\p{L}\d.,])/gu,
+    (_m, sa: string, a: string, _dash: string, sb: string, b: string) =>
+      `${signedIntToRussianWords(sa, a)} — ${signedIntToRussianWords(sb, b)}`
+  )
+
+  // 5. Decimals (explicitly preserve sign for values like -0.5, +0.5; skip multi-dot versions like 1.2.3)
+  out = out.replace(
+    /(?<![\p{L}\d.,])([+\-]?)(\d+)[.,](\d+)(?![\p{L}\d.,])/gu,
     (_m, sign: string, intStr: string, fracStr: string) => decimalToRussianWords(sign, intStr, fracStr)
   )
 
-  // 5. Signed and unsigned integers
-  out = out.replace(/(?<![\p{L}\d])(-?)(\d+)(?![\p{L}\d])/gu, (_m, sign: string, digits: string) =>
-    intToRussianWords(parseInt(sign + digits, 10))
+  // 6. Signed and unsigned integers
+  out = out.replace(/(?<![\p{L}\d])([+\-]?)(\d+)(?![\p{L}\d])/gu, (_m, sign: string, digits: string) =>
+    signedIntToRussianWords(sign, digits)
   )
 
   return out
 }
 
 export function preparePiperRuText(text: string): string {
-  const replaced = text.replace(PRONUNCIATION_REGEX, (match) => RU_PRONUNCIATION_MAP[match] ?? match)
+  const replaced = text.replace(PRONUNCIATION_REGEX, (match) => RU_PRONUNCIATION_MAP[match] ?? RU_PRONUNCIATION_LOWER[match.toLowerCase()] ?? match)
   const noStress = replaced.replace(/\+(?=[а-яёА-ЯЁ])/g, '').replace(/(?<=[а-яёА-ЯЁ])\+/g, '')
   return normalizeNumbersRu(noStress).replace(/\s+/g, ' ').trim()
 }

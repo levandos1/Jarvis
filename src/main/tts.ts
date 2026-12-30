@@ -1,5 +1,6 @@
 import { spawn, ChildProcessWithoutNullStreams } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs'
+import { readFile, rm } from 'fs/promises'
 import { join, dirname } from 'path'
 import type { F5Sidecar } from './f5'
 import { resourcePath } from './paths'
@@ -149,9 +150,9 @@ export class Tts {
     const lengthScale = v.scaleFor(speed)
     const file = await v.synth(prepared, lengthScale)
     try {
-      return readFileSync(file)
+      return await readFile(file)
     } finally {
-      rmSync(file, { force: true })
+      await rm(file, { force: true }).catch(() => {})
     }
   }
 

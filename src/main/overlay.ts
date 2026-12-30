@@ -117,7 +117,7 @@ export class Overlay {
       const e = on ? this.ensure(d) : this.entries.get(d.id)
       if (!e) continue
       if (on) await this.reveal(e)
-      if (!e.win.isDestroyed()) e.win.webContents.send('overlay:control', on, hint, d.id === screen.getPrimaryDisplay().id)
+      if (!e.win.isDestroyed()) e.win.webContents.send(IPC.overlayControl, on, hint, d.id === screen.getPrimaryDisplay().id)
       if (!on) this.maybeHide(e)
     }
   }

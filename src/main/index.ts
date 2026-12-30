@@ -73,7 +73,7 @@ function showUpdateWindow() {
     hasShadow: false,
     title: 'Jarvis',
     icon: resourcePath('icon.png'),
-    webPreferences: { preload: preloadPath(), sandbox: false }
+    webPreferences: { preload: preloadPath() }
   })
   void updateWin.loadURL(rendererUrl('update.html'))
   updateWin.once('ready-to-show', () => updateWin?.show())
@@ -81,9 +81,24 @@ function showUpdateWindow() {
 }
 const updater = new Updater({ show: showUpdateWindow })
 
+const sanitizeSettingsForHelper = (s: Settings): Settings => ({
+  ...s,
+  apiKey: '',
+  customProvider: { ...s.customProvider, apiKey: '' },
+  connectors: []
+})
 const all = () => [mainWin, hudWin, updateWin].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
 const broadcast = (ch: string, ...args: unknown[]) => all().forEach((w) => w.webContents.send(ch, ...args))
+const toMain = (ch: string, ...args: unknown[]) => {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(ch, ...args)
+}
 const toUi = (ch: string, ...args: unknown[]) => [mainWin, hudWin].forEach((w) => w && !w.isDestroyed() && w.webContents.send(ch, ...args))
+const broadcastSettings = (s: Settings) => {
+  const safe = sanitizeSettingsForHelper(s)
+  for (const w of all()) {
+    w.webContents.send(IPC.settingsChanged, w === mainWin ? s : safe)
+  }
+}
 
 function iconImage() {
   const p = resourcePath('icon.png')
@@ -294,7 +309,7 @@ function buildTray() {
 function applySettings(patch: Partial<Settings>) {
   const before = assistant.settings()
   const next = assistant.settingsStore.set(patch)
-  broadcast(IPC.settingsChanged, next)
+  broadcastSettings(next)
   const reloadAsr = (patch.sttModel !== undefined && patch.sttModel !== before.sttModel) || (patch.sttLanguage !== undefined && patch.sttLanguage !== before.sttLanguage)
   if (reloadAsr || 'wakePhrases' in patch || 'wakeSensitivity' in patch || 'wakeEnabled' in patch) assistant.speech.updateConfig({ reloadAsr })
   if (patch.apiKey !== undefined && patch.apiKey !== before.apiKey) void assistant.opencode.applyAuth().then(() => assistant.opencode.listModels(true))
@@ -314,9 +329,12 @@ function applySettings(patch: Partial<Settings>) {
 }
 
 function wireIpc() {
-  ipcMain.handle(IPC.settingsGet, () => assistant.settings())
+  ipcMain.handle(IPC.settingsGet, (e) => {
+    const s = assistant.settings()
+    return mainWin && !mainWin.isDestroyed() && e.sender === mainWin.webContents ? s : sanitizeSettingsForHelper(s)
+  })
   ipcMain.handle(IPC.settingsSet, (_e, patch: Partial<Settings>) => applySettings(patch))
-  ipcMain.handle('status:get', () => assistant.status())
+  ipcMain.handle(IPC.statusGet, () => assistant.status())
   ipcMain.handle(IPC.chatHistory, () => assistant.opencode.history())
   ipcMain.handle(IPC.sendText, (_e, text: string) => assistant.handleCommand(text, 'text'))
   ipcMain.handle(IPC.abort, () => assistant.abortTask())
@@ -336,7 +354,7 @@ function wireIpc() {
 
   ipcMain.handle(IPC.modelAssets, () => listAssets(dataDir()))
   ipcMain.handle(IPC.modelDownload, (_e, ids: string[], opts?: { allowPythonInstall?: boolean }) => installAssets(ids, 1, opts))
-  ipcMain.handle('python:check', () => refreshPythonStatus())
+  ipcMain.handle(IPC.pythonCheck, (_e, force?: boolean) => refreshPythonStatus(Boolean(force) || pythonStatus?.status !== 'ok'))
   let storageBytesCache: { value: number; at: number } | null = null
   let storageBytesInflight: Promise<number> | null = null
   const STORAGE_CACHE_TTL_MS = 60_000
@@ -359,7 +377,7 @@ function wireIpc() {
     storageBytesCache = null
   }
 
-  ipcMain.handle('storage:info', async (): Promise<StorageInfo> => ({
+  ipcMain.handle(IPC.storageInfo, async (): Promise<StorageInfo> => ({
     appDir: exeDir,
     dataDir: dataDir(),
     configDir: configDir(),
@@ -369,7 +387,7 @@ function wireIpc() {
     defaultAppData,
     isPackaged: app.isPackaged
   }))
-  ipcMain.handle('storage:pick', async (): Promise<StoragePickResult> => {
+  ipcMain.handle(IPC.storagePick, async (): Promise<StoragePickResult> => {
     const res = await dialog.showOpenDialog(mainWin && !mainWin.isDestroyed() ? mainWin : (undefined as any), {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: dirname(exeDir)
@@ -387,7 +405,7 @@ function wireIpc() {
     }
   })
   let movingStorage = false
-  ipcMain.handle('storage:move', async (_e, rawTargetDir: string) => {
+  ipcMain.handle(IPC.storageMove, async (_e, rawTargetDir: string) => {
     if (!app.isPackaged) throw new Error('PACKAGED_ONLY')
     if (movingStorage) throw new Error('MOVE_IN_PROGRESS')
     movingStorage = true
@@ -401,7 +419,7 @@ function wireIpc() {
         oldDataDir,
         newAppDir,
         configDir: configDir(),
-        onProgress: (p) => broadcast('storage:progress', p)
+        onProgress: (p) => toMain(IPC.storageProgress, p)
       })
       spawnPostQuitAppMoveFinish({
         pid: process.pid,
@@ -436,34 +454,34 @@ function wireIpc() {
   ipcMain.handle(IPC.memoryPin, (_e, id: string, pinned: boolean) => assistant.memory.pin(id, pinned))
 
   ipcMain.handle(IPC.openPath, (_e, p: string) => shell.openPath(p))
-  ipcMain.handle('app:openLogs', () => shell.openPath(logDir()))
+  ipcMain.handle(IPC.appOpenLogs, () => shell.openPath(logDir()))
   // only ever opens plain https links (key pages) in the user's browser
-  ipcMain.handle('app:openUrl', (_e, url: string) => (/^https:\/\//.test(String(url)) ? shell.openExternal(url) : undefined))
-  ipcMain.handle('update:state', () => updater.state)
-  ipcMain.handle('update:close', () => updateWin?.close())
-  ipcMain.handle('update:check', () => updater.check(false))
-  ipcMain.handle('update:download', () => updater.download())
-  ipcMain.handle('update:install', () => updater.install())
-  ipcMain.handle('agent:wake', () => assistant.opencode.wake())
-  ipcMain.handle('connectors:status', () => assistant.opencode.mcpStatus())
-  ipcMain.handle('connectors:auth', (_e, id: string) => assistant.opencode.mcpAuthenticate(String(id)))
-  ipcMain.handle('connectors:reconnect', async (_e, id: string) => {
+  ipcMain.handle(IPC.appOpenUrl, (_e, url: string) => (/^https:\/\//.test(String(url)) ? shell.openExternal(url) : undefined))
+  ipcMain.handle(IPC.updateState, () => updater.state)
+  ipcMain.handle(IPC.updateClose, () => updateWin?.close())
+  ipcMain.handle(IPC.updateCheck, () => updater.check(false))
+  ipcMain.handle(IPC.updateDownload, () => updater.download())
+  ipcMain.handle(IPC.updateInstall, () => updater.install())
+  ipcMain.handle(IPC.agentWake, () => assistant.opencode.wake())
+  ipcMain.handle(IPC.connectorsStatus, () => assistant.opencode.mcpStatus())
+  ipcMain.handle(IPC.connectorsAuth, (_e, id: string) => assistant.opencode.mcpAuthenticate(String(id)))
+  ipcMain.handle(IPC.connectorsReconnect, async (_e, id: string) => {
     await assistant.opencode.mcpReconnect(String(id))
     return assistant.opencode.mcpStatus()
   })
-  ipcMain.handle('providers:list', async () => {
+  ipcMain.handle(IPC.providersList, async () => {
     await assistant.opencode.wake()
     return assistant.opencode.providers()
   })
-  ipcMain.handle('providers:connect', async (_e, id: string, key: string) => {
+  ipcMain.handle(IPC.providersConnect, async (_e, id: string, key: string) => {
     await assistant.opencode.connectProvider(id, key)
     return true
   })
-  ipcMain.handle('providers:disconnect', async (_e, id: string) => {
+  ipcMain.handle(IPC.providersDisconnect, async (_e, id: string) => {
     await assistant.opencode.disconnectProvider(id)
     return true
   })
-  ipcMain.handle('app:info', () => {
+  ipcMain.handle(IPC.appInfo, () => {
     const st = assistant.status()
     const mem = process.memoryUsage()
     return {
@@ -483,25 +501,23 @@ function wireIpc() {
       mainRssMB: Math.round(mem.rss / 1048576)
     }
   })
-  ipcMain.handle('voice:extra', () => {
+  ipcMain.handle(IPC.voiceExtra, () => {
     const out: { id: string; name: string; lang: 'ru' | 'en' | 'both' }[] = []
     if (assistant.f5.available()) out.push({ id: 'f5:jarvis', name: 'Джарвис — F5-TTS v2 (локальный, RU + EN)', lang: 'both' })
     return out
   })
-  ipcMain.handle('voice:preview', async (_e, text: string, voice: string) => {
+  ipcMain.handle(IPC.voicePreview, async (_e, text: string, voice: string) => {
     const lang = /[а-яё]/i.test(text) ? 'ru' : 'en'
     const wav = await assistant.tts.synth(text, voice, assistant.settings().voiceSpeed, lang)
     hudWin?.webContents.send(IPC.ttsPlay, { id: 'preview-' + Date.now(), wav, fx: assistant.settings().voiceFx, volume: assistant.settings().voiceVolume })
   })
   let ocrLangsCache: string | null = null
-  ipcMain.handle('ocr:langs', async () => {
-    if (ocrLangsCache !== null) return ocrLangsCache
+  ipcMain.handle(IPC.ocrLangs, async () => {
+    if (ocrLangsCache) return ocrLangsCache
     try {
-      const res = await assistant.powershell(
-        "Add-Type -AssemblyName System.Runtime.WindowsRuntime; [void][Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; ([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag }) -join ','"
-      )
-      ocrLangsCache = res || ''
-      return ocrLangsCache
+      const res = await assistant.win.call<string>('ocr_langs')
+      if (res) ocrLangsCache = res
+      return res || ''
     } catch {
       return ''
     }
@@ -521,7 +537,7 @@ function wireIpc() {
   })
 
   // audio host → speech engine
-  ipcMain.on('mic:log', (_e, msg: string) => console.log('[mic]', msg))
+  ipcMain.on(IPC.micLog, (_e, msg: string) => console.log('[mic]', msg))
   ipcMain.on(IPC.audioChunk, (_e, buf: ArrayBuffer) => assistant.speech.feed(buf))
   ipcMain.on(IPC.micLevel, (_e, level: number) => toUi(IPC.micLevel, level))
   ipcMain.on(IPC.ttsLevel, (_e, level: number) => toUi(IPC.ttsLevel, level))
@@ -541,7 +557,7 @@ function refreshPythonStatus(force = false): Promise<PythonStatus> {
   })
     .then((st) => {
       pythonStatus = st
-      broadcast('python:changed', st)
+      toMain(IPC.pythonChanged, st)
       return st
     })
     .finally(() => {
@@ -556,14 +572,14 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
   const run = async () => {
     for (const id of ids) {
       if (listAssets(dataDir()).find((a) => a.id === id)?.installed) {
-        toUi(IPC.modelProgress, { id, phase: 'skipped', received: 1, total: 1 } satisfies SetupProgress)
+        toMain(IPC.modelProgress, { id, phase: 'skipped', received: 1, total: 1 } satisfies SetupProgress)
         continue
       }
       let f5Opts: { pythonPath?: string; allowPythonInstall?: boolean } | undefined
       if (id === 'f5-jarvis-voice') {
         const py = pythonStatus ?? (await refreshPythonStatus(false))
         if (py.status !== 'ok' && !opts?.allowPythonInstall) {
-          broadcast('python:changed', py)
+          toMain(IPC.pythonChanged, py)
           continue
         }
         f5Opts = {
@@ -575,7 +591,7 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
       let installedOk = false
       for (let n = 1; n <= maxTries; n++) {
         try {
-          await installAsset(dataDir(), id, (p: SetupProgress) => toUi(IPC.modelProgress, p), f5Opts)
+          await installAsset(dataDir(), id, (p: SetupProgress) => toMain(IPC.modelProgress, p), f5Opts)
           installedOk = true
           break
         } catch (e) {
@@ -589,20 +605,20 @@ function installAssets(ids: string[], tries = 1, opts?: { allowPythonInstall?: b
         if (id === 'f5-jarvis-voice') {
           await refreshPythonStatus(true)
           const updated = assistant.activateCloneIfOffered()
-          if (updated) broadcast(IPC.settingsChanged, updated)
+          if (updated) broadcastSettings(updated)
         }
         if (id === 'ru_RU-jarvis-medium' || id === 'jarvis-high' || id === 'piper-runtime' || id === 'f5-jarvis-voice') {
           assistant.prewarmVoices()
         }
         assistant.emitStatus()
-        broadcast('assets:changed', listAssets(dataDir()))
+        toMain(IPC.assetsChanged, listAssets(dataDir()))
       }
     }
     assistant.prewarmVoices()
     if (!assistant.speech.ready && !assistant.speech.missing().length) assistant.speech.start()
     assistant.emitStatus()
     const list = listAssets(dataDir())
-    broadcast('assets:changed', list)
+    toMain(IPC.assetsChanged, list)
     return list
   }
   const p = installChain.then(run, run)
@@ -624,16 +640,16 @@ async function autoInstall() {
 
 function wireAssistantEvents() {
   assistant.on('status', (s) => broadcast(IPC.status, s))
-  assistant.on('chat', (item) => toUi(IPC.chat, item))
+  assistant.on('chat', (item) => toMain(IPC.chat, item))
   assistant.on('permission', (r) => {
     pendingPerms.add(r.id)
     toUi(IPC.permission, r)
     syncHud()
   })
-  assistant.routines.on('change', () => toUi(IPC.routinesChanged))
-  assistant.threads.on('change', () => toUi(IPC.threadsChanged, assistant.threads.state()))
-  assistant.on('chatReset', () => toUi(IPC.chatReset))
-  assistant.memory.on('change', () => toUi(IPC.memoryChanged))
+  assistant.routines.on('change', () => toMain(IPC.routinesChanged))
+  assistant.threads.on('change', () => toMain(IPC.threadsChanged, assistant.threads.state()))
+  assistant.on('chatReset', () => toMain(IPC.chatReset))
+  assistant.memory.on('change', () => toMain(IPC.memoryChanged))
   assistant.on('permissionClose', (id) => {
     pendingPerms.delete(id)
     toUi(IPC.permissionClose, id)
@@ -644,8 +660,8 @@ function wireAssistantEvents() {
   // the HUD window also hosts the microphone and speech playback (one renderer process less)
   assistant.on('play', (req) => hudWin?.webContents.send(IPC.ttsPlay, req))
   assistant.on('stopPlayback', (id?: string) => hudWin?.webContents.send(IPC.ttsStop, id))
-  assistant.on('wake', () => hudWin?.webContents.send('audio:earcon', 'wake'))
-  assistant.on('earcon', (kind: string) => hudWin?.webContents.send('audio:earcon', kind))
+  assistant.on('wake', () => hudWin?.webContents.send(IPC.audioEarcon, 'wake'))
+  assistant.on('earcon', (kind: string) => hudWin?.webContents.send(IPC.audioEarcon, kind))
 }
 
 let disposedOnQuit = false
@@ -681,5 +697,5 @@ app.whenReady().then(async () => {
   await assistant.init()
   void autoInstall()
   updater.init(assistant.settings().autoUpdate)
-  updater.on('state', (st) => broadcast('update:changed', st))
+  updater.on('state', (st) => broadcast(IPC.updateChanged, st))
 })
