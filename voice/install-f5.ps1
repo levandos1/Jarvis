@@ -17,8 +17,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-# Ensure TLS 1.2 + 1.3 in Windows PowerShell 5.1
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072
+# Ensure TLS 1.2 + 1.3 in Windows PowerShell 5.1 (12288 = Tls13)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
 
 # Inherit Windows system proxy if env vars are not already set
 if (-not $env:HTTPS_PROXY -and -not $env:HTTP_PROXY) {
@@ -331,7 +331,7 @@ if (-not $venvReady) {
 $hasTorch = $false
 $installedTorchSpec = @()
 try {
-  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null
+  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null 2>$null
   if ($LASTEXITCODE -eq 0 -and $out.Count -ge 2) {
     $hasTorch = $true
     $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")
@@ -377,7 +377,7 @@ if (-not $hasTorch) {
     Emit-Stage 55 "Installing PyTorch ($channel)..."
     Invoke-Uv (@('pip', 'install', '--python', $py) + $torchPkgs + @('--index-url', $indexUrl)) 'PyTorch install' 55 "Загрузка PyTorch ($channel)"
   }
-  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)"
+  $out = & $py -c "import torch, torchaudio; print(torch.__version__); print(torchaudio.__version__)" 2>$null
   if ($LASTEXITCODE -ne 0 -or $out.Count -lt 2) { throw "Failed to verify installed PyTorch" }
   $installedTorchSpec = @("torch==$($out[0].Trim())", "torchaudio==$($out[1].Trim())")
   if (Test-Path -LiteralPath $wheelDir) {
@@ -442,7 +442,7 @@ if (-not $SkipWarmup) {
 Emit-Stage 97 'Verifying F5 runtime...'
 $markerPath = Join-Path $dst '.f5-installed.json'
 $markerTmp = "$markerPath.tmp"
-& $py -c "import datetime, json, pathlib, platform, sys, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; data={'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version(),'installedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}; pathlib.Path(sys.argv[1]).write_text(json.dumps(data), encoding='utf-8'); print(json.dumps(data))" $markerTmp
+& $py -c "import datetime, json, pathlib, platform, sys, torch, torchaudio, f5_tts, ruaccent, num2words, soundfile, vocos; data={'version':2,'cudaAvailable':bool(torch.cuda.is_available()),'torch':torch.__version__,'python':platform.python_version(),'installedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}; pathlib.Path(sys.argv[1]).write_text(json.dumps(data), encoding='utf-8'); print(json.dumps(data))" $markerTmp 2>$null
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $markerTmp -PathType Leaf) -or (Get-Item -LiteralPath $markerTmp).Length -eq 0) {
   Remove-Item -LiteralPath $markerTmp -Force -ErrorAction SilentlyContinue
   throw "F5 runtime verification failed"

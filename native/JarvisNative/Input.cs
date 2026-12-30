@@ -100,7 +100,7 @@ namespace JarvisNative
                 var chord = chordRaw.EndsWith("++") ? chordRaw.Substring(0, chordRaw.Length - 2) + "+plus" : chordRaw == "+" ? "plus" : chordRaw;
                 var keys = Chord(chord);
                 var vks = new List<int>();
-                if (keys.Any(k => k.shift) && !keys.Any(k => k.vk == 0x10)) vks.Add(0x10);
+                if (keys.Any(k => k.shift) && !keys.Any(k => k.vk == 0x10 || k.vk == 0xA0 || k.vk == 0xA1)) vks.Add(0x10);
                 vks.AddRange(keys.Select(k => k.vk));
                 foreach (var v in vks) KeyDown(v, scanCodes);
                 Thread.Sleep(25);
@@ -126,9 +126,19 @@ namespace JarvisNative
             foreach (var line in s.Replace("\r\n", "\n").Split('\n').Select((t, i) => (t, i)))
             {
                 if (line.i > 0) { Keys("shift+enter"); }
-                foreach (char c in line.t)
+                var t = line.t;
+                for (int i = 0; i < t.Length; i++)
                 {
-                    SendInput(2, new[] { Key(0, c, 0x4), Key(0, c, 0x4 | 0x2) }, Size);
+                    if (char.IsHighSurrogate(t[i]) && i + 1 < t.Length && char.IsLowSurrogate(t[i + 1]))
+                    {
+                        char hi = t[i], lo = t[++i];
+                        SendInput(4, new[] { Key(0, hi, 0x4), Key(0, lo, 0x4), Key(0, hi, 0x4 | 0x2), Key(0, lo, 0x4 | 0x2) }, Size);
+                    }
+                    else
+                    {
+                        char c = t[i];
+                        SendInput(2, new[] { Key(0, c, 0x4), Key(0, c, 0x4 | 0x2) }, Size);
+                    }
                     if (perCharMs > 0) Thread.Sleep(perCharMs);
                 }
             }

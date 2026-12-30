@@ -39,7 +39,7 @@ namespace JarvisNative
             }
             catch { }
             cache = list.GroupBy(a => a.name.ToLowerInvariant()).Select(g => g.First()).OrderBy(a => a.name).ToList();
-            cachedAt = DateTime.UtcNow;
+            if (cache.Count > 0) cachedAt = DateTime.UtcNow;
             return cache;
         }
 
@@ -58,7 +58,7 @@ namespace JarvisNative
         {
             try
             {
-                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })) { }
                 return true;
             }
             catch { return false; }
@@ -67,13 +67,15 @@ namespace JarvisNative
         /// <summary>Launch and wait for its window; returns how it was started and the window (if one appeared).</summary>
         public static Dictionary<string, object> Launch(string name, int waitMs, Func<List<App>> installed)
         {
+            if (string.IsNullOrWhiteSpace(name)) throw new Exception("app name is empty");
             var before = new HashSet<long>(Windows.List().Select(w => w.hwnd));
             string how;
             var q = name.Trim().ToLowerInvariant();
-            bool isTarget = Regex.IsMatch(name, @"^(https?://|[a-zA-Z]:\\|\\\\|shell:|ms-[a-z\-]+:)") || Regex.IsMatch(name, @"\.(exe|lnk|txt|pdf|docx?|xlsx?|png|jpe?g|mp3|mp4|zip)$", RegexOptions.IgnoreCase) || name.Contains("!");
+            bool isAumid = Regex.IsMatch(name, @"^[^\\/:]+![^\\/:]+$");
+            bool isTarget = Regex.IsMatch(name, @"^(https?://|[a-zA-Z]:\\|\\\\|shell:|ms-[a-z\-]+:)") || Regex.IsMatch(name, @"\.(exe|lnk|txt|pdf|docx?|xlsx?|png|jpe?g|mp3|mp4|zip)$", RegexOptions.IgnoreCase) || isAumid;
             if (isTarget)
             {
-                var target = name.Contains("!") && !name.Contains("\\") && !name.Contains("://") ? "shell:AppsFolder\\" + name : name;
+                var target = isAumid ? "shell:AppsFolder\\" + name : name;
                 if (!Start(target)) throw new Exception($"could not open '{name}'");
                 how = "direct";
             }
@@ -114,11 +116,11 @@ namespace JarvisNative
                 {
                     if (w.process == "electron" || w.process.StartsWith("Jarvis")) continue;
                     bool isNew = !before.Contains(w.hwnd);
-                    bool named = w.title.ToLowerInvariant().Contains(tok2) || w.process.ToLowerInvariant().Contains(tok2);
+                    bool named = tok2.Length > 0 && (w.title.ToLowerInvariant().Contains(tok2) || w.process.ToLowerInvariant().Contains(tok2));
                     if (isNew || named) { found = w; break; }
                 }
             }
-            if (found != null) Windows.Activate((IntPtr)found.hwnd);
+            if (found != null) lock (Program.inputGate) Windows.Activate((IntPtr)found.hwnd);
             return new Dictionary<string, object> { ["how"] = how, ["window"] = found?.ToJson() };
         }
     }

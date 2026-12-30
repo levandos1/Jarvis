@@ -19,7 +19,11 @@ function readModelLengthScale(modelPath: string): number {
 /** Piper needs the VC++ runtime; the app ships it in resources/native/vcrt for PCs without the redistributable. */
 function piperEnv() {
   const vcrt = resourcePath('native', 'vcrt')
-  return existsSync(vcrt) ? { ...process.env, PATH: `${process.env.PATH || ''};${vcrt}` } : process.env
+  if (!existsSync(vcrt)) return process.env
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'
+  env[pathKey] = `${env[pathKey] || ''};${vcrt}`
+  return env
 }
 
 /**
@@ -69,8 +73,17 @@ class PiperVoice {
       const msg = d.toString().trim()
       if (msg) console.warn(`[piper:${this.id}]`, msg)
     })
+    p.on('error', (err) => {
+      this.proc = null
+      this.buf = ''
+      for (const j of this.queue.splice(0)) j.reject(err)
+    })
+    p.stdin.on('error', () => {
+      // handled via exit/timeout
+    })
     p.on('exit', () => {
       this.proc = null
+      this.buf = ''
       for (const j of this.queue.splice(0)) j.reject(new Error('piper exited'))
     })
     this.proc = p
@@ -100,6 +113,7 @@ class PiperVoice {
       this.proc?.kill()
     } catch {}
     this.proc = null
+    this.buf = ''
   }
 }
 
@@ -140,9 +154,11 @@ export class Tts extends EventEmitter {
     const prepared = lang === 'ru' ? preparePiperRuText(text) : text
     const lengthScale = v.scaleFor(speed)
     const file = await v.synth(prepared, lengthScale)
-    const buf = readFileSync(file)
-    rmSync(file, { force: true })
-    return buf
+    try {
+      return readFileSync(file)
+    } finally {
+      rmSync(file, { force: true })
+    }
   }
 
   warm(voiceId: string) {
@@ -150,7 +166,7 @@ export class Tts extends EventEmitter {
       if (this.available(voiceId)) void this.xtts!.ensure().catch(() => {})
       return
     }
-    if (this.available(voiceId)) void this.synth('.', voiceId).catch(() => {})
+    if (this.available(voiceId)) void this.synth('ok', voiceId, 1, voiceId.startsWith('ru_') ? 'ru' : 'en').catch(() => {})
   }
 
   dispose() {
@@ -185,7 +201,8 @@ function splitLongSentence(sentence: string): string[] {
 export function splitSentences(text: string): string[] {
   const clean = text.replace(/\s+/g, ' ').trim()
   if (!clean) return []
-  const parts = clean.match(/[^.!?…]+[.!?…]*\s*/g) || [clean]
+  // Keep dots followed by a digit (decimals/versions like 3.14, 1.7.4) inside the sentence.
+  const parts = clean.match(/(?:[^.!?…]|(?<=\d)\.(?=\d))+[.!?…]*\s*/g) || [clean]
   const merged: string[] = []
   let cur = ''
   for (const p of parts) {

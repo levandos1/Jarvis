@@ -220,9 +220,9 @@ def prepare_text(text: str, lang: str) -> str:
     t = text.strip()
     if not t:
         return t
-    if _dict_pat:
-        t = _dict_pat.sub(lambda m: DICT[m.group(0)], t)
     if lang == 'ru':
+        if _dict_pat:
+            t = _dict_pat.sub(lambda m: DICT[m.group(0)], t)
         t = normalize_numbers_ru(t)
         acc = _get_accentizer()
         if acc is not None:
@@ -325,13 +325,25 @@ def polish_tail(wav, sr: int, end_pause_ms: int = 300):
 
 def _watch_parent(pid: int) -> None:
     import ctypes
+    from ctypes import wintypes
+
     k32 = ctypes.windll.kernel32
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
     h = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
     if not h:
         os._exit(0)
-    while True:
-        if k32.WaitForSingleObject(h, 2000) == 0:
-            os._exit(0)
+    try:
+        while True:
+            rc = k32.WaitForSingleObject(h, 2000)
+            if rc == 0 or rc == 0xFFFFFFFF:
+                os._exit(0)
+    finally:
+        k32.CloseHandle(h)
 
 
 def configure_local_cache_env(here: str = HERE, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -374,6 +386,7 @@ def main() -> None:
     ap.add_argument('--parent', type=int, default=0, help='exit when this process id disappears')
     ap.add_argument('--eq', type=float, default=0.0, help='unused; kept for CLI compatibility with xtts_server.py')
     ap.add_argument('--nfe', type=int, default=10, help='denoising steps (8 = fastest ~665ms, 10 = balanced ~688ms, 16 = high)')
+    ap.add_argument('--token', default='', help='optional Bearer token required for /tts')
     args = ap.parse_args()
 
     import soundfile as sf
@@ -413,7 +426,11 @@ def main() -> None:
     f5 = F5TTS(model='F5TTS_v1_Base', ckpt_file=CKPT, vocab_file=VOCAB, device=device)
 
     # Cache processed reference duration & phonetic unit length for accurate F5-TTS duration estimation
+    import atexit
+
     _proc_ref_path, _proc_ref_text = preprocess_ref_audio_text(ref_file, ref_text)
+    if _proc_ref_path and os.path.abspath(_proc_ref_path) != os.path.abspath(ref_file):
+        atexit.register(lambda p=_proc_ref_path: os.path.isfile(p) and os.remove(p))
     _ref_wav_info = sf.info(_proc_ref_path)
     ref_sec = float(_ref_wav_info.duration)
     ref_units = phonetic_units(_proc_ref_text)
@@ -450,8 +467,14 @@ def main() -> None:
                 self.send_response(404)
                 self.end_headers()
                 return
+            if args.token and self.headers.get('authorization') != f'Bearer {args.token}':
+                self.send_response(401)
+                self.end_headers()
+                return
             try:
                 n = int(self.headers.get('content-length', 0))
+                if n < 0 or n > 1_048_576:
+                    raise ValueError('payload too large')
                 body = json.loads(self.rfile.read(n) or b'{}')
                 raw_text = (body.get('text') or '').strip()
                 lang = body.get('lang', 'ru')
@@ -464,7 +487,8 @@ def main() -> None:
                 if gen_text and gen_text[-1] not in '.!?…,;:—':
                     gen_text += '.'
                 ckey = (raw_text, lang, round(speed, 2))
-                data = cache.get(ckey)
+                with lock:
+                    data = cache.get(ckey)
                 if data is None:
                     fix_dur = estimate_fix_duration(gen_text, speed, ref_sec, ref_units)
                     with lock, torch.no_grad():
@@ -497,9 +521,10 @@ def main() -> None:
                     buf = io.BytesIO()
                     sf.write(buf, wav, sr, format='WAV', subtype='PCM_16')
                     data = buf.getvalue()
-                    if len(cache) >= max_cache:
-                        cache.pop(next(iter(cache)))
-                    cache[ckey] = data
+                    with lock:
+                        if len(cache) >= max_cache:
+                            cache.pop(next(iter(cache)))
+                        cache[ckey] = data
                 self.send_response(200)
                 self.send_header('content-type', 'audio/wav')
                 self.send_header('content-length', str(len(data)))

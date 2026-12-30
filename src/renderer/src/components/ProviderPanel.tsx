@@ -41,7 +41,9 @@ export function ProviderPanel() {
   const [busy, setBusy] = useState(false)
   const [manual, setManual] = useState('')
   const [msg, setMsg] = useState('')
-  const cp = s.customProvider
+  const [cpDraft, setCpDraft] = useState(s.customProvider)
+  const cp = cpDraft
+  useEffect(() => setCpDraft(s.customProvider), [s.customProvider])
 
   const load = async () => {
     const list: ProviderInfo[] = (await api.invoke('providers:list')) ?? []
@@ -62,7 +64,7 @@ export function ProviderPanel() {
     const q = search.trim().toLowerCase()
     const match = (p: ProviderInfo) => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
     const pop = POPULAR.map((id) => byId.get(id)).filter((p): p is ProviderInfo => !!p && match(p))
-    const rest = providers.filter((p) => !POPULAR.includes(p.id) && match(p)).sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name))
+    const rest = providers.filter((p) => p.id !== 'custom' && !POPULAR.includes(p.id) && match(p)).sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name))
     return { pop, rest }
   }, [providers, byId, search])
 
@@ -84,10 +86,16 @@ export function ProviderPanel() {
 
   const disconnect = async () => {
     setBusy(true)
-    await api.invoke('providers:disconnect', selected)
-    if (selected === 'opencode') await patch({ apiKey: '' })
-    await load()
-    setBusy(false)
+    setMsg('')
+    try {
+      await api.invoke('providers:disconnect', selected)
+      if (selected === 'opencode') await patch({ apiKey: '' })
+      await load()
+    } catch (e: any) {
+      setMsg(String(e?.message || e))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const useModel = (id: string) => patch({ model: id })
@@ -139,7 +147,13 @@ export function ProviderPanel() {
               <small>{t('prov.customHint')}</small>
             </div>
             <div className="ctl">
-              <input className="input" placeholder="https://api.example.com/v1" defaultValue={cp.baseURL} onBlur={(e) => patch({ customProvider: { ...cp, baseURL: e.target.value.trim() } })} />
+              <input
+                className="input"
+                placeholder="https://api.example.com/v1"
+                value={cpDraft.baseURL}
+                onChange={(e) => setCpDraft((prev) => ({ ...prev, baseURL: e.target.value }))}
+                onBlur={() => patch({ customProvider: { ...cpDraft, baseURL: cpDraft.baseURL.trim() } })}
+              />
             </div>
           </div>
           <div className="row col">
@@ -147,7 +161,14 @@ export function ProviderPanel() {
               <b>{t('prov.apiKey')}</b>
             </div>
             <div className="ctl">
-              <input className="input" type="password" placeholder="sk-…" defaultValue={cp.apiKey} onBlur={(e) => patch({ customProvider: { ...cp, apiKey: e.target.value.trim() } })} />
+              <input
+                className="input"
+                type="password"
+                placeholder="sk-…"
+                value={cpDraft.apiKey}
+                onChange={(e) => setCpDraft((prev) => ({ ...prev, apiKey: e.target.value }))}
+                onBlur={() => patch({ customProvider: { ...cpDraft, apiKey: cpDraft.apiKey.trim() } })}
+              />
             </div>
           </div>
           <div className="row col">
@@ -156,16 +177,23 @@ export function ProviderPanel() {
               <small>{t('prov.modelIdsHint')}</small>
             </div>
             <div className="ctl">
-              <input className="input" placeholder="gpt-4o-mini, llama-3.3-70b" defaultValue={cp.models} onBlur={(e) => patch({ customProvider: { ...cp, models: e.target.value } })} />
+              <input
+                className="input"
+                placeholder="gpt-4o-mini, llama-3.3-70b"
+                value={cpDraft.models}
+                onChange={(e) => setCpDraft((prev) => ({ ...prev, models: e.target.value }))}
+                onBlur={() => patch({ customProvider: cpDraft })}
+              />
             </div>
           </div>
           <div className="row" style={{ justifyContent: 'flex-end' }}>
             <button
               className="btn primary"
-              disabled={!cp.baseURL || !cp.models.trim()}
+              disabled={!cpDraft.baseURL.trim() || !cpDraft.models.trim()}
               onClick={async () => {
-                const first = cp.models.split(',')[0].trim()
-                await patch({ customProvider: { ...cp, enabled: true }, model: `custom/${first}` })
+                const nextCp = { ...cpDraft, baseURL: cpDraft.baseURL.trim(), apiKey: cpDraft.apiKey.trim(), enabled: true }
+                const first = nextCp.models.split(',')[0].trim()
+                await patch({ customProvider: nextCp, model: `custom/${first}` })
                 setMsg(t('prov.restarting'))
               }}
             >

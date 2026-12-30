@@ -40,27 +40,48 @@ namespace JarvisNative
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
 
-        static readonly Dictionary<int, (string name, string exe)> procCache = new Dictionary<int, (string, string)>();
+        static readonly Dictionary<int, (string name, string exe, long started)> procCache = new Dictionary<int, (string, string, long)>();
+
+        static long ProcessStartTicks(IntPtr h)
+        {
+            try
+            {
+                if (GetProcessTimes(h, out long create, out _, out _, out _)) return create;
+            }
+            catch { }
+            return 0;
+        }
+
+        [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long create, out long exit, out long kernel, out long user);
 
         public static (string name, string exe) ProcessOf(int pid)
         {
-            lock (procCache)
-                if (procCache.TryGetValue(pid, out var v)) return v;
+            if (pid <= 0) return ("", "");
             string exe = "", name = "";
+            long started = 0;
             var h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
             if (h != IntPtr.Zero)
             {
-                var sb = new StringBuilder(1024);
-                int n = sb.Capacity;
-                if (QueryFullProcessImageName(h, 0, sb, ref n)) exe = sb.ToString();
-                CloseHandle(h);
+                try
+                {
+                    started = ProcessStartTicks(h);
+                    lock (procCache)
+                        if (procCache.TryGetValue(pid, out var v) && v.started == started) return (v.name, v.exe);
+                    var sb = new StringBuilder(1024);
+                    int n = sb.Capacity;
+                    if (QueryFullProcessImageName(h, 0, sb, ref n)) exe = sb.ToString();
+                }
+                finally
+                {
+                    CloseHandle(h);
+                }
             }
             name = exe.Length > 0 ? Path.GetFileNameWithoutExtension(exe) : "";
-            if (name.Length == 0) try { name = Process.GetProcessById(pid).ProcessName; } catch { }
+            if (name.Length == 0) try { using (var p = Process.GetProcessById(pid)) name = p.ProcessName; } catch { }
             lock (procCache)
             {
                 if (procCache.Count > 500) procCache.Clear();
-                procCache[pid] = (name, exe);
+                procCache[pid] = (name, exe, started);
             }
             return (name, exe);
         }
@@ -77,7 +98,8 @@ namespace JarvisNative
         public static List<WinInfo> List(bool includeUntitled = false)
         {
             var fg = GetForegroundWindow();
-            var me = Process.GetCurrentProcess().Id;
+            int me;
+            using (var cur = Process.GetCurrentProcess()) me = cur.Id;
             var outp = new List<WinInfo>();
             foreach (var h in TopWindows())
             {
@@ -98,7 +120,8 @@ namespace JarvisNative
 
         public static IntPtr Find(string query)
         {
-            var q = (query ?? "").ToLowerInvariant();
+            var q = (query ?? "").Trim().ToLowerInvariant();
+            if (q.Length == 0) return IntPtr.Zero;
             foreach (var w in List())
                 if (w.title.ToLowerInvariant().Contains(q) || w.process.ToLowerInvariant() == q || w.process.ToLowerInvariant().Contains(q)) return (IntPtr)w.hwnd;
             return IntPtr.Zero;
@@ -123,12 +146,12 @@ namespace JarvisNative
             uint me = GetCurrentThreadId();
             keybd_event(0x12, 0, 0, UIntPtr.Zero);
             keybd_event(0x12, 0, 2, UIntPtr.Zero);
-            if (fgT != me) AttachThreadInput(me, fgT, true);
-            if (tgT != me && tgT != fgT) AttachThreadInput(me, tgT, true);
+            if (fgT != 0 && fgT != me) AttachThreadInput(me, fgT, true);
+            if (tgT != 0 && tgT != me && tgT != fgT) AttachThreadInput(me, tgT, true);
             BringWindowToTop(h);
             SetForegroundWindow(h);
-            if (fgT != me) AttachThreadInput(me, fgT, false);
-            if (tgT != me && tgT != fgT) AttachThreadInput(me, tgT, false);
+            if (fgT != 0 && fgT != me) AttachThreadInput(me, fgT, false);
+            if (tgT != 0 && tgT != me && tgT != fgT) AttachThreadInput(me, tgT, false);
             Thread.Sleep(80);
             if (GetForegroundWindow() != h)
             {
@@ -152,8 +175,8 @@ namespace JarvisNative
             using (var g = Graphics.FromImage(bmp))
             {
                 var hdc = g.GetHdc();
-                ok = PrintWindow(h, hdc, 2);
-                g.ReleaseHdc(hdc);
+                try { ok = PrintWindow(h, hdc, 2); }
+                finally { g.ReleaseHdc(hdc); }
             }
             // crop away the invisible resize borders so (0,0) is the visible top-left corner
             int ox = bounds.L - full.L, oy = bounds.T - full.T;
@@ -193,10 +216,16 @@ namespace JarvisNative
                 {
                     // BitBlt with CAPTUREBLT: includes layered windows (CopyFromScreen rejects the combined flag)
                     IntPtr src = GetDC(IntPtr.Zero);
-                    IntPtr dst = g.GetHdc();
-                    BitBlt(dst, 0, 0, bmp.Width, bmp.Height, src, x, y, 0x00CC0020 | 0x40000000);
-                    g.ReleaseHdc(dst);
-                    ReleaseDC(IntPtr.Zero, src);
+                    try
+                    {
+                        IntPtr dst = g.GetHdc();
+                        try { BitBlt(dst, 0, 0, bmp.Width, bmp.Height, src, x, y, 0x00CC0020 | 0x40000000); }
+                        finally { g.ReleaseHdc(dst); }
+                    }
+                    finally
+                    {
+                        ReleaseDC(IntPtr.Zero, src);
+                    }
                 }
             }
             return bmp;
@@ -222,9 +251,12 @@ namespace JarvisNative
         public static void SaveJpeg(Bitmap b, string path, long quality = 82)
         {
             var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
-            var p = new EncoderParameters(1);
-            p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-            b.Save(path, codec, p);
+            using (var p = new EncoderParameters(1))
+            using (var qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
+            {
+                p.Param[0] = qp;
+                b.Save(path, codec, p);
+            }
         }
 
         /// <summary>Cheap fingerprint of a window picture, used to wait until the UI has settled.</summary>

@@ -9,11 +9,15 @@ import { useApp, useT } from '../store'
 export function PermissionStack({ inline }: { inline?: boolean }) {
   const perms = useApp((s) => s.permissions)
   const { t } = useT()
-  const [answer, setAnswer] = useState('')
+  const [answers, setAnswers] = useState<Record<string, string>>({})
   const reply = (r: PermissionRequest, a: any) => {
     api.invoke(IPC.permissionReply, r.id, a)
     useApp.setState((s) => ({ permissions: s.permissions.filter((p) => p.id !== r.id) }))
-    setAnswer('')
+    setAnswers((prev) => {
+      const next = { ...prev }
+      delete next[r.id]
+      return next
+    })
   }
   return (
     <div className={'perm-stack' + (inline ? ' inline' : '')}>
@@ -54,7 +58,16 @@ export function PermissionStack({ inline }: { inline?: boolean }) {
                   </div>
                 )}
                 <div className="field" style={{ display: 'flex', gap: 8 }}>
-                  <input className="input" placeholder={t('perm.answerPlaceholder')} value={answer} onChange={(e) => setAnswer(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && answer.trim() && reply(r, r.id.startsWith('ask-') ? answer : [answer])} />
+                  <input
+                    className="input"
+                    placeholder={t('perm.answerPlaceholder')}
+                    value={answers[r.id] ?? ''}
+                    onChange={(e) => setAnswers((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                    onKeyDown={(e) => {
+                      const val = (answers[r.id] ?? '').trim()
+                      if (e.key === 'Enter' && val) reply(r, r.id.startsWith('ask-') ? val : [val])
+                    }}
+                  />
                 </div>
               </>
             )}
@@ -177,7 +190,7 @@ export function SetupModal() {
                     {done ? (
                       <span className="asset-status ok">
                         <CheckCircle2 size={14} className="check-pop" />
-                        {t('setup.alreadyInstalled')}
+                        {p?.phase === 'done' ? t('setup.done') : t('setup.alreadyInstalled')}
                       </span>
                     ) : active ? (
                       <span className="asset-status active">

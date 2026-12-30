@@ -15,11 +15,16 @@ function inline(text: string): ReactNode[] {
     else if (tok.startsWith('*')) out.push(<em key={i++}>{tok.slice(1, -1)}</em>)
     else {
       const mm = /\[([^\]]+)\]\(([^)]+)\)/.exec(tok)!
-      out.push(
-        <a key={i++} href={mm[2]} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
-          {mm[1]}
-        </a>
-      )
+      const href = mm[2].trim()
+      if (/^(https?:\/\/|mailto:)/i.test(href)) {
+        out.push(
+          <a key={i++} href={href} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
+            {mm[1]}
+          </a>
+        )
+      } else {
+        out.push(mm[1])
+      }
     }
     last = m.index + tok.length
   }

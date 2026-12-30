@@ -8,6 +8,8 @@ test('volume phrases', () => {
   assert.equal(matchFast('volume up')?.action, 'up')
   assert.deepEqual(matchFast('громкость 40')?.level, 40)
   assert.equal(matchFast('set volume to thirty')?.level, 30)
+  assert.equal(matchFast('громкость двадцать пять')?.level, 25)
+  assert.equal(matchFast('set volume to forty five')?.level, 45)
   assert.equal(matchFast('выключи звук')?.action, 'mute')
 })
 test('media and desktop', () => {

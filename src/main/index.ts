@@ -115,7 +115,7 @@ function createMain() {
     syncHud()
   })
   mainWin.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   // the HUD would sit on top of the main window, so it only shows while the main window is not in use
@@ -166,13 +166,17 @@ function syncHud() {
     overlaps = a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
   }
   if (overlaps) {
+    hudHiddenForOverlap = true
     if (hudWin.isVisible()) hudWin.hide()
   } else {
+    hudHiddenForOverlap = false
     if (!hudWin.isVisible()) hudWin.showInactive()
     raiseHud()
   }
 }
 
+let hudHiddenForOverlap = false
+let hudRaiseTimer: NodeJS.Timeout | null = null
 const pendingPerms = new Set<string>()
 
 function hudBounds(corner: Settings['hudCorner'], extra = 0) {
@@ -212,7 +216,8 @@ function createHud() {
   hudWin.once('ready-to-show', syncHud)
   // keep it visible and on top: re-assert periodically (fullscreen apps and other topmost windows push it down), and follow
   // monitor changes (unplugged display, resolution / scaling change would leave it off-screen)
-  setInterval(() => {
+  if (hudRaiseTimer) clearInterval(hudRaiseTimer)
+  hudRaiseTimer = setInterval(() => {
     if (!hudWin || hudWin.isDestroyed()) return
     if (!hudWin.isVisible() || hudWin.isMinimized()) return syncHud()
     raiseHud()
@@ -222,7 +227,14 @@ function createHud() {
       hudSig = ''
       syncHud()
     })
-  hudWin.on('hide', () => setTimeout(syncHud, 400)) // never stay hidden while nothing justifies it
+  hudWin.on('hide', () => setTimeout(() => { if (!hudHiddenForOverlap) syncHud() }, 400))
+  hudWin.on('closed', () => {
+    if (hudRaiseTimer) {
+      clearInterval(hudRaiseTimer)
+      hudRaiseTimer = null
+    }
+    hudWin = null
+  })
   void hudWin.loadURL(rendererUrl('hud.html'))
 }
 
@@ -407,6 +419,11 @@ function wireIpc() {
       return result
     } catch (e) {
       movingStorage = false
+      try {
+        await assistant.init()
+      } catch (reinitErr) {
+        console.error('[storage] failed to re-initialize assistant after move failure:', reinitErr)
+      }
       throw e
     }
   })
@@ -513,7 +530,9 @@ function wireIpc() {
     else if (action === 'close') w.close()
     else if (action === 'showMain') showMain()
     else if (action === 'hud-interactive') hudWin?.setIgnoreMouseEvents(false)
-    else if (action === 'hud-passthrough') hudWin?.setIgnoreMouseEvents(true, { forward: true })
+    else if (action === 'hud-passthrough') {
+      if (pendingPerms.size === 0) hudWin?.setIgnoreMouseEvents(true, { forward: true })
+    }
   })
 
   // audio host → speech engine
@@ -644,16 +663,29 @@ function wireAssistantEvents() {
   assistant.on('earcon', (kind: string) => hudWin?.webContents.send('audio:earcon', kind))
 }
 
+let disposedOnQuit = false
 app.on('second-instance', showMain)
-app.on('before-quit', () => {
+app.on('before-quit', (e) => {
   quitting = true
+  if (disposedOnQuit || !assistant) return
+  e.preventDefault()
+  disposedOnQuit = true
+  if (hudRaiseTimer) {
+    clearInterval(hudRaiseTimer)
+    hudRaiseTimer = null
+  }
+  void assistant
+    .dispose()
+    .catch((err) => console.warn('[quit] dispose failed:', err))
+    .finally(() => app.quit())
 })
 app.on('will-quit', () => globalShortcut.unregisterAll())
 app.on('window-all-closed', () => {})
 
 app.whenReady().then(async () => {
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(['media', 'audioCapture', 'clipboard-sanitized-write'].includes(permission)))
-  session.defaultSession.setPermissionCheckHandler(() => true)
+  const allowedPerms = ['media', 'audioCapture', 'clipboard-sanitized-write']
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(allowedPerms.includes(permission)))
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowedPerms.includes(permission))
   assistant = new Assistant()
   wireIpc()
   wireAssistantEvents()

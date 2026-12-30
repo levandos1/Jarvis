@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const vc = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
-const sys = join(process.env.SystemRoot || 'C:\Windows', 'System32')
+const sys = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
 mkdirSync(join('resources', 'native', 'vcrt'), { recursive: true })
 for (const f of vc) {
   if (!existsSync(join(sys, f))) {

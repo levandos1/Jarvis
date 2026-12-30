@@ -194,14 +194,22 @@ async function downloadSingleStream(
   expectedSha256: string | undefined,
   expectedBytes: number | undefined,
   maxRetries: number,
+  stallTimeoutMs: number,
   fetchFn: typeof fetch,
   onProgress?: (p: DownloadProgress) => void
 ): Promise<{ path: string; skipped: boolean; bytes: number }> {
   const partPath = dest + '.part'
   let lastErr: unknown
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const ac = new AbortController()
+    let stallTimer: NodeJS.Timeout | null = null
+    const resetStall = () => {
+      if (stallTimer) clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => ac.abort(new Error(`Stall timeout after ${stallTimeoutMs}ms`)), stallTimeoutMs)
+    }
     try {
-      const res = await fetchFn(url, { redirect: 'follow' })
+      resetStall()
+      const res = await fetchFn(url, { redirect: 'follow', signal: ac.signal })
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`)
       const total = Number(res.headers.get('content-length') || expectedBytes || 0)
       let received = 0
@@ -209,6 +217,7 @@ async function downloadSingleStream(
       const meter = createSpeedMeter()
       const src = Readable.fromWeb(res.body as any)
       src.on('data', (c: Buffer) => {
+        resetStall()
         received += c.length
         meter.record(c.length)
         const now = Date.now()
@@ -218,6 +227,7 @@ async function downloadSingleStream(
         }
       })
       await pipeline(src, createWriteStream(partPath))
+      if (stallTimer) clearTimeout(stallTimer)
       if (expectedBytes && statSync(partPath).size !== expectedBytes) {
         throw new Error(`Size mismatch: expected ${expectedBytes}, got ${statSync(partPath).size}`)
       }
@@ -231,6 +241,7 @@ async function downloadSingleStream(
       renameSync(partPath, dest)
       return { path: dest, skipped: false, bytes: statSync(dest).size }
     } catch (e) {
+      if (stallTimer) clearTimeout(stallTimer)
       lastErr = e
       rmSync(partPath, { force: true })
       if (attempt < maxRetries) {
@@ -279,7 +290,11 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
   let supportsRange = false
   let total = expectedBytes ?? 0
   try {
-    const probe = await fetchFn(url, { headers: { Range: 'bytes=0-0' }, redirect: 'follow' })
+    const probe = await fetchFn(url, {
+      headers: { Range: 'bytes=0-0' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(Math.min(stallTimeoutMs, 15_000))
+    })
     const contentRange = probe.headers.get('content-range') || ''
     if (probe.status === 206) {
       const m = /^bytes\s+0-0\/(\d+)$/i.exec(contentRange.trim())
@@ -295,7 +310,7 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
   } catch {}
 
   if (!supportsRange || total <= chunkSize) {
-    return downloadSingleStream(url, dest, expectedSha256, expectedBytes || (total > 0 ? total : undefined), 3, fetchFn, onProgress)
+    return downloadSingleStream(url, dest, expectedSha256, expectedBytes || (total > 0 ? total : undefined), 3, stallTimeoutMs, fetchFn, onProgress)
   }
 
   const partPath = dest + '.part'
@@ -384,7 +399,12 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
                 if (done) break
                 if (!value || value.byteLength === 0) continue
                 const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
-                await fh.write(buf, 0, buf.length, start + written)
+                let offset = 0
+                while (offset < buf.length) {
+                  const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, start + written + offset)
+                  if (bytesWritten <= 0) throw new Error(`Chunk ${idx}: short write stalled`)
+                  offset += bytesWritten
+                }
                 written += buf.length
                 inFlightBytes += buf.length
                 meter.record(buf.length)
@@ -396,10 +416,17 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
             if (written !== expectedLen) {
               throw new Error(`Chunk ${idx}: expected ${expectedLen} bytes, got ${written}`)
             }
+            const nextCompleted = [...completedSet, idx].sort((a, b) => a - b)
+            saveMetaAtomic(metaPath, {
+              url,
+              total,
+              chunkSize,
+              sha256: expectedSha256,
+              completed: nextCompleted
+            })
             inFlightBytes = Math.max(0, inFlightBytes - written)
             completedBytes += expectedLen
             completedSet.add(idx)
-            persistMeta()
             emitProgress(true)
             chunkOk = true
             break
@@ -430,6 +457,8 @@ export async function downloadResumable(opts: DownloadResumableOptions): Promise
 
   const finalSize = statSync(partPath).size
   if (finalSize !== total) {
+    rmSync(partPath, { force: true })
+    rmSync(metaPath, { force: true })
     throw new Error(`Final file size mismatch: expected ${total}, got ${finalSize}`)
   }
   if (expectedSha256) {

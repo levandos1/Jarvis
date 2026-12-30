@@ -25,6 +25,33 @@ export function TitleBar() {
   )
 }
 
+function NavBtn({
+  id,
+  icon: Icon,
+  label,
+  count,
+  active,
+  onSelect
+}: {
+  id: Page
+  icon: typeof Brain
+  label: string
+  count?: number
+  active: boolean
+  onSelect: (id: Page) => void
+}) {
+  return (
+    <button className={'navbtn' + (active ? ' active' : '')} onClick={() => onSelect(id)}>
+      <span className="nav-mark" aria-hidden="true">
+        {active ? '▸' : '·'}
+      </span>
+      <Icon size={15} strokeWidth={1.75} />
+      <span className="nav-label">{label}</span>
+      {count !== undefined && <span className="nav-count">{count}</span>}
+    </button>
+  )
+}
+
 export function Rail() {
   const page = useApp((s) => s.page)
   const setPage = useApp((s) => s.setPage)
@@ -39,26 +66,12 @@ export function Rail() {
     { id: 'memory', icon: Brain, label: t('nav.memory'), count: memory.length || undefined }
   ]
 
-  const Btn = ({ id, icon: Icon, label, count }: { id: Page; icon: typeof Brain; label: string; count?: number }) => {
-    const active = page === id
-    return (
-      <button className={'navbtn' + (active ? ' active' : '')} onClick={() => setPage(id)}>
-        <span className="nav-mark" aria-hidden="true">
-          {active ? '▸' : '·'}
-        </span>
-        <Icon size={15} strokeWidth={1.75} />
-        <span className="nav-label">{label}</span>
-        {count !== undefined && <span className="nav-count">{count}</span>}
-      </button>
-    )
-  }
-
   return (
     <nav className="rail" aria-label="Primary">
       <div className="rail-group">
         <div className="rail-head">MODULES</div>
         {items.map((it) => (
-          <Btn key={it.id} id={it.id} icon={it.icon} label={it.label} count={it.count} />
+          <NavBtn key={it.id} id={it.id} icon={it.icon} label={it.label} count={it.count} active={page === it.id} onSelect={setPage} />
         ))}
       </div>
 
@@ -66,7 +79,7 @@ export function Rail() {
 
       <div className="rail-group" style={{ marginBottom: 0 }}>
         <div className="rail-head">SYSTEM</div>
-        <Btn id="settings" icon={Cog} label={t('nav.settings')} />
+        <NavBtn id="settings" icon={Cog} label={t('nav.settings')} active={page === 'settings'} onSelect={setPage} />
       </div>
     </nav>
   )

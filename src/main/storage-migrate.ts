@@ -333,8 +333,11 @@ function copyTreeWithRobocopy(src: string, dst: string): void {
     [src, dst, '/E', '/COPY:DAT', '/SL', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
     { windowsHide: true }
   )
-  // robocopy exit codes 0-7 indicate success; >= 8 indicates failure
-  if (typeof res.status === 'number' && res.status >= 8) {
+  // robocopy exit codes 0-7 indicate success; >= 8 or spawn error indicates failure
+  if (res.error) {
+    throw new Error(`robocopy spawn failed for ${src}: ${res.error.message}`)
+  }
+  if (res.status === null || res.status >= 8) {
     throw new Error(`robocopy failed (exit ${res.status}) for ${src}`)
   }
 }
@@ -522,12 +525,12 @@ export async function migrateAppFolder(opts: {
   }
 
   try {
-    // 1. Copy application binaries & resources (excluding data/ and jarvis-storage.json)
+    // 1. Copy application binaries & resources (excluding the active data dir and jarvis-storage.json)
     const appEntries = readdirSync(opts.appDir)
     for (const name of appEntries) {
       const lower = name.toLowerCase()
-      if (lower === 'data' || lower === STORAGE_POINTER_FILE.toLowerCase()) continue
       const src = join(opts.appDir, name)
+      if (lower === 'data' || lower === STORAGE_POINTER_FILE.toLowerCase() || samePath(src, opts.oldDataDir)) continue
       const dst = join(opts.newAppDir, name)
       const st = lstatSync(src)
       if (st.isSymbolicLink()) continue
@@ -615,7 +618,6 @@ export function spawnPostQuitAppMoveFinish(opts: {
   defaultAppData: string
   exeName?: string
 }): void {
-  const esc = (s: string) => s.replace(/'/g, "''")
   const exeName = opts.exeName || 'Jarvis.exe'
   const oldApp = opts.oldAppDir.replace(/[\\/]+$/, '')
   const newApp = opts.newAppDir.replace(/[\\/]+$/, '')
@@ -625,15 +627,23 @@ export function spawnPostQuitAppMoveFinish(opts: {
   const redirectPath = join(opts.defaultAppData, STORAGE_REDIRECT_FILE)
   const scriptPath = join(tmpdir(), `jarvis-app-move-${process.pid}-${Date.now()}.ps1`)
 
+  // Pass all paths via environment variables (no single-quote interpolation / Unicode quote injection)
+  // and save with UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII characters accurately.
   const ps = [
     `$targetPid = ${opts.pid}`,
     `Wait-Process -Id $targetPid -Timeout 15 -ErrorAction SilentlyContinue`,
     `Start-Sleep -Milliseconds 700`,
-    `$oldApp = '${esc(oldApp)}'`,
-    `$newApp = '${esc(newApp)}'`,
-    `$oldData = '${esc(oldData)}'`,
-    `$oldExe = Join-Path $oldApp '${esc(exeName)}'`,
-    `$newExe = Join-Path $newApp '${esc(exeName)}'`,
+    `$oldApp = $env:J_OLD_APP`,
+    `$newApp = $env:J_NEW_APP`,
+    `$oldData = $env:J_OLD_DATA`,
+    `$oldPrefix = $oldApp + '\\'`,
+    `$newExe = Join-Path $newApp $env:J_EXE_NAME`,
+    `function Replace-Prefix([string]$val) {`,
+    `  if (-not $val) { return $null }`,
+    `  if ($val.Equals($oldApp, [StringComparison]::OrdinalIgnoreCase)) { return $newApp }`,
+    `  if ($val.StartsWith($oldPrefix, [StringComparison]::OrdinalIgnoreCase)) { return $newApp + $val.Substring($oldApp.Length) }`,
+    `  return $null`,
+    `}`,
     // Update Desktop & Start Menu shortcuts pointing at the old folder
     `try {`,
     `  $ws = New-Object -ComObject WScript.Shell`,
@@ -643,33 +653,39 @@ export function spawnPostQuitAppMoveFinish(opts: {
     `    Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {`,
     `      try {`,
     `        $sc = $ws.CreateShortcut($_.FullName)`,
-    `        if ($sc.TargetPath -and $sc.TargetPath.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `          $sc.TargetPath = $newApp + $sc.TargetPath.Substring($oldApp.Length)`,
-    `          if ($sc.WorkingDirectory -and $sc.WorkingDirectory.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `            $sc.WorkingDirectory = $newApp + $sc.WorkingDirectory.Substring($oldApp.Length)`,
-    `          }`,
-    `          if ($sc.IconLocation -and $sc.IconLocation.StartsWith($oldApp, [StringComparison]::OrdinalIgnoreCase)) {`,
-    `            $sc.IconLocation = $newApp + $sc.IconLocation.Substring($oldApp.Length)`,
-    `          }`,
+    `        $nt = Replace-Prefix $sc.TargetPath`,
+    `        if ($nt) {`,
+    `          $sc.TargetPath = $nt`,
+    `          $nw = Replace-Prefix $sc.WorkingDirectory`,
+    `          if ($nw) { $sc.WorkingDirectory = $nw }`,
+    `          $ni = Replace-Prefix $sc.IconLocation`,
+    `          if ($ni) { $sc.IconLocation = $ni }`,
     `          $sc.Save()`,
     `        }`,
     `      } catch {}`,
     `    }`,
     `  }`,
     `} catch {}`,
-    // Update HKCU Uninstall / InstallLocation registry entries so Uninstall and auto-update target the new folder
+    // Update HKCU Uninstall registry entries only (never touch unrelated HKCU\Software keys)
     `try {`,
-    `  foreach ($hive in @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKCU:\\Software')) {`,
-    `    if (-not (Test-Path -LiteralPath $hive)) { continue }`,
+    `  $hive = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'`,
+    `  if (Test-Path -LiteralPath $hive) {`,
     `    Get-ChildItem -LiteralPath $hive -ErrorAction SilentlyContinue | ForEach-Object {`,
     `      $kp = $_.PSPath`,
     `      $props = Get-ItemProperty -LiteralPath $kp -ErrorAction SilentlyContinue`,
     `      if (-not $props) { return }`,
     `      foreach ($valName in @('InstallLocation', 'DisplayIcon', 'UninstallString', 'QuietUninstallString')) {`,
     `        $v = $props.$valName`,
-    `        if ($v -is [string] -and $v.IndexOf($oldApp, [StringComparison]::OrdinalIgnoreCase) -ge 0) {`,
-    `          $nv = [regex]::Replace($v, [regex]::Escape($oldApp), $newApp, [Text.RegularExpressions.RegexOptions]::IgnoreCase)`,
-    `          Set-ItemProperty -LiteralPath $kp -Name $valName -Value $nv -ErrorAction SilentlyContinue`,
+    `        if ($v -is [string]) {`,
+    `          $idx = $v.IndexOf($oldApp, [StringComparison]::OrdinalIgnoreCase)`,
+    `          if ($idx -ge 0) {`,
+    `            $endIdx = $idx + $oldApp.Length`,
+    `            $boundaryOk = ($endIdx -eq $v.Length) -or (@('\\', '/', '"', ',', ' ') -contains $v[$endIdx])`,
+    `            if ($boundaryOk) {`,
+    `              $nv = $v.Substring(0, $idx) + $newApp + $v.Substring($endIdx)`,
+    `              Set-ItemProperty -LiteralPath $kp -Name $valName -Value $nv -ErrorAction SilentlyContinue`,
+    `            }`,
+    `          }`,
     `        }`,
     `      }`,
     `    }`,
@@ -690,16 +706,28 @@ export function spawnPostQuitAppMoveFinish(opts: {
         : `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath $oldData)) { break }`,
     `  Start-Sleep -Milliseconds 600`,
     `}`,
-    `Remove-Item -LiteralPath '${esc(redirectPath)}' -Force -ErrorAction SilentlyContinue`,
+    `if ($env:J_REDIRECT) { Remove-Item -LiteralPath $env:J_REDIRECT -Force -ErrorAction SilentlyContinue }`,
     `if (Test-Path -LiteralPath $newExe) { Start-Process -FilePath $newExe -WorkingDirectory $newApp }`,
     `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`
   ].filter(Boolean).join('\r\n')
 
-  writeFileSync(scriptPath, ps, 'utf8')
+  writeFileSync(scriptPath, '\uFEFF' + ps, 'utf8')
   const child = spawn(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        J_OLD_APP: oldApp,
+        J_NEW_APP: newApp,
+        J_OLD_DATA: oldData,
+        J_EXE_NAME: exeName,
+        J_REDIRECT: redirectPath
+      }
+    }
   )
   child.unref()
 }

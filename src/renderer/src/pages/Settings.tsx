@@ -58,6 +58,12 @@ function Slider({ value, min, max, step, onChange }: { value: number; min: numbe
   }, [value])
   useEffect(() => () => {
     if (timerRef.current !== null) clearTimeout(timerRef.current)
+    timerRef.current = null
+    if (pendingRef.current !== null) {
+      const next = pendingRef.current
+      pendingRef.current = null
+      onChangeRef.current(next)
+    }
   }, [])
   const flush = () => {
     if (timerRef.current !== null) {
@@ -115,6 +121,12 @@ function AccentPicker({ value, onChange }: { value: string; onChange: (v: string
   }, [value])
   useEffect(() => () => {
     if (timerRef.current !== null) clearTimeout(timerRef.current)
+    timerRef.current = null
+    if (pendingRef.current !== null) {
+      const next = pendingRef.current
+      pendingRef.current = null
+      onChangeRef.current(next)
+    }
   }, [])
   const flush = () => {
     if (timerRef.current !== null) {
@@ -270,10 +282,14 @@ export function SettingsPage() {
       cancelled = true
     }
   }, [tab, mics.length])
+  const ocrLoadedRef = useRef(false)
   useEffect(() => {
     if (tab === 'models') {
-      if (!storage) void loadStorage()
-      if (!ocr) void api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
+      void loadStorage()
+      if (!ocrLoadedRef.current) {
+        ocrLoadedRef.current = true
+        void api.invoke('ocr:langs').then((l: string) => setOcr(l || ''))
+      }
     }
     if (tab === 'agent' || tab === 'connectors') {
       void api.invoke('agent:wake') // provider / connector lists need the agent server
@@ -282,7 +298,7 @@ export function SettingsPage() {
       void api.invoke('app:info').then((i: any) => setInfo(i))
       void api.invoke('update:state').then((u: UpdateState) => setUpd(u))
     }
-  }, [tab, storage, ocr, loadStorage])
+  }, [tab, loadStorage])
   useEffect(() => setKeyDraft(s.apiKey), [s.apiKey])
   useEffect(() => {
     if (tab !== 'voice' && tab !== 'models') return
@@ -748,6 +764,7 @@ export function SettingsPage() {
                                 pick.error === 'TARGET_SAME' ? t('storage.err.same')
                                   : pick.error === 'TARGET_INSIDE_CURRENT' || pick.error === 'CURRENT_INSIDE_TARGET' ? t('storage.err.nested')
                                   : pick.error === 'INSUFFICIENT_SPACE' ? t('storage.err.space')
+                                  : pick.error === 'TARGET_NOT_WRITABLE' ? t('storage.err.write')
                                   : pick.error
                               )
                               return

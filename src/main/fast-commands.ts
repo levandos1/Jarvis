@@ -1,3 +1,5 @@
+import { normalize } from '../shared/textmatch'
+
 /**
  * Instant commands that need no language model: volume, media keys, desktop. Matched on the normalised phrase, executed
  * with the native helper and answered with a short spoken confirmation — "louder" takes ~300 ms instead of an agent turn.
@@ -10,30 +12,35 @@ export interface FastAction {
   say: [string, string] // [ru, en]
 }
 
-const N = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
 // numbers spelled out in speech (the recogniser may write digits or words)
-const WORDS_RU: Record<string, number> = { ноль: 0, десять: 10, двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, шестьдесят: 60, семьдесят: 70, восемьдесят: 80, девяносто: 90, сто: 100, пять: 5, пятнадцать: 15, двадцать5: 25 }
-const WORDS_EN: Record<string, number> = { zero: 0, ten: 10, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, five: 5, fifteen: 15 }
+const TENS_RU: Record<string, number> = { двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, шестьдесят: 60, семьдесят: 70, восемьдесят: 80, девяносто: 90 }
+const UNITS_RU: Record<string, number> = { ноль: 0, один: 1, два: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10, одиннадцать: 11, двенадцать: 12, тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16, семнадцать: 17, восемнадцать: 18, девятнадцать: 19 }
+const TENS_EN: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 }
+const UNITS_EN: Record<string, number> = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 }
 
 function level(s: string): number | null {
   const d = s.match(/\b(\d{1,3})\b/)
   if (d) return Math.min(100, Number(d[1]))
-  for (const w of s.split(' ')) {
-    if (w in WORDS_RU) return WORDS_RU[w]
-    if (w in WORDS_EN) return WORDS_EN[w]
+  const words = s.split(' ')
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]
+    if (w === 'сто' || w === 'hundred') return 100
+    if (w in TENS_RU) {
+      const next = words[i + 1]
+      return Math.min(100, TENS_RU[w] + (next && next in UNITS_RU && UNITS_RU[next] < 10 ? UNITS_RU[next] : 0))
+    }
+    if (w in TENS_EN) {
+      const next = words[i + 1]
+      return Math.min(100, TENS_EN[w] + (next && next in UNITS_EN && UNITS_EN[next] < 10 ? UNITS_EN[next] : 0))
+    }
+    if (w in UNITS_RU) return UNITS_RU[w]
+    if (w in UNITS_EN) return UNITS_EN[w]
   }
   return null
 }
 
 export function matchFast(raw: string): FastAction | null {
-  const t = N(raw)
+  const t = normalize(raw)
   if (!t || t.length > 60) return null
   const strip = t.replace(/^(джарвис |jarvis |пожалуйста |please |сделай |make it |can you |could you |ты можешь |можешь )+/, '').replace(/ (пожалуйста|please|сэр|sir)$/, '')
 

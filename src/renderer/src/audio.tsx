@@ -28,8 +28,12 @@ class Capture extends AudioWorkletProcessor {
 registerProcessor('capture', Capture)
 `
 
+let micGen = 0
+let micRetryTimer: number | null = null
+
 async function startMic() {
   stopMic()
+  const gen = ++micGen
   const id = settings?.micDeviceId ?? 'default'
   currentMic = id
   const baseConstraints = {
@@ -38,9 +42,12 @@ async function startMic() {
     noiseSuppression: true,
     autoGainControl: true
   }
+  let stream: MediaStream | null = null
+  let ctx: AudioContext | null = null
+  let workletUrl = ''
   try {
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           deviceId: id === 'default' ? undefined : { exact: id },
           ...baseConstraints
@@ -49,16 +56,29 @@ async function startMic() {
     } catch (e: any) {
       if (id !== 'default' && (e?.name === 'OverconstrainedError' || e?.name === 'NotFoundError')) {
         api.send('mic:log', `saved deviceId ${id.slice(0, 12)}… failed (${e.name}), falling back to default`)
-        micStream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints })
+        stream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints })
       } else {
         throw e
       }
     }
-    const track = micStream.getAudioTracks()[0]
-    micCtx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
-    if (micCtx.state === 'suspended') await micCtx.resume()
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }))
-    await micCtx.audioWorklet.addModule(url)
+    if (gen !== micGen) {
+      stream.getTracks().forEach((t) => t.stop())
+      return
+    }
+    const track = stream.getAudioTracks()[0]
+    ctx = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
+    if (ctx.state === 'suspended') await ctx.resume()
+    workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }))
+    await ctx.audioWorklet.addModule(workletUrl)
+    URL.revokeObjectURL(workletUrl)
+    workletUrl = ''
+    if (gen !== micGen) {
+      stream.getTracks().forEach((t) => t.stop())
+      void ctx.close()
+      return
+    }
+    micStream = stream
+    micCtx = ctx
     const src = micCtx.createMediaStreamSource(micStream)
     const node = new AudioWorkletNode(micCtx, 'capture')
     let chunkCount = 0
@@ -80,13 +100,25 @@ async function startMic() {
     node.connect(mute).connect(micCtx.destination)
     api.send('mic:log', `opened "${track?.label || 'unknown'}" sr=${micCtx.sampleRate} ctx=${micCtx.state} muted=${track?.muted}`)
   } catch (e: any) {
+    if (workletUrl) URL.revokeObjectURL(workletUrl)
+    stream?.getTracks().forEach((t) => t.stop())
+    void ctx?.close()
+    if (gen !== micGen) return
     console.error('mic failed', e)
     api.send('mic:log', `startMic failed (${id.slice(0, 12)}…): ${e?.name || ''} ${e?.message || e}`)
-    setTimeout(startMic, 4000)
+    micRetryTimer = window.setTimeout(() => {
+      micRetryTimer = null
+      void startMic()
+    }, 4000)
   }
 }
 
 function stopMic() {
+  micGen++
+  if (micRetryTimer !== null) {
+    clearTimeout(micRetryTimer)
+    micRetryTimer = null
+  }
   micStream?.getTracks().forEach((t) => t.stop())
   void micCtx?.close()
   micStream = null
@@ -213,9 +245,10 @@ async function play(req: { id: string; wav: Uint8Array; fx: boolean; volume: num
   }
 }
 
-function earcon(kind = 'wake') {
+async function earcon(kind = 'wake') {
   if (settings && !settings.wakeSound) return
   const ctx = ensureOut()
+  if (ctx.state === 'suspended') await ctx.resume()
   const t = ctx.currentTime
   const o = ctx.createOscillator()
   const g = ctx.createGain()
@@ -227,6 +260,12 @@ function earcon(kind = 'wake') {
   g.gain.exponentialRampToValueAtTime(0.16, t + 0.02)
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2)
   o.connect(g).connect(ctx.destination)
+  o.onended = () => {
+    try {
+      o.disconnect()
+      g.disconnect()
+    } catch {}
+  }
   o.start(t)
   o.stop(t + 0.22)
 }
@@ -257,7 +296,7 @@ async function main() {
       current?.src.stop()
     } catch {}
   })
-  api.on('audio:earcon', (k: string) => earcon(k))
+  api.on('audio:earcon', (k: string) => void earcon(k))
   await startMic()
 }
 

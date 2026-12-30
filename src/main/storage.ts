@@ -168,7 +168,7 @@ export function validateAppMoveTarget(
     configDir &&
     (samePath(configDir, targetAppDir) || isSubPath(configDir, targetAppDir) || isSubPath(targetAppDir, configDir))
   ) {
-    return { ok: false, error: 'TARGET_INSIDE_CURRENT' }
+    return { ok: false, error: samePath(configDir, targetAppDir) ? 'TARGET_SAME' : 'TARGET_INSIDE_CURRENT' }
   }
   const needed = Math.ceil(Math.max(0, requiredBytes) * 1.15) + MIN_MIGRATION_MARGIN_BYTES
   if (freeBytes >= 0 && freeBytes < needed) return { ok: false, error: 'INSUFFICIENT_SPACE' }

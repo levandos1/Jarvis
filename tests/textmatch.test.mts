@@ -38,6 +38,8 @@ test('stripWake removes the name and greeting and keeps the command', () => {
   assert.equal(stripWake('Джеарльс, расскажи какую-нибудь историю', ALIASES).command, 'расскажи какую-нибудь историю')
   assert.equal(stripWake('Jarvis, open chrome', ALIASES).command, 'open chrome')
   assert.equal(stripWake('эй джарвис', ALIASES).command, '')
+  assert.equal(stripWake('Привет,Джарвис открой блокнот', ALIASES).command, 'открой блокнот')
+  assert.equal(stripWake('Эй — Джарвис открой', ALIASES).command, 'открой')
 })
 
 test('loose gate is forgiving enough for the streaming recogniser', () => {
@@ -48,6 +50,7 @@ test('loose gate is forgiving enough for the streaming recogniser', () => {
   assert.ok(!looseWakeGate('привет как дела', ALIASES))
   assert.ok(!looseWakeGate('давай пока', ALIASES))
   assert.ok(!looseWakeGate('сервис открой', ALIASES))
+  assert.ok(!looseWakeGate('джаве открой', ['пятница', 'friday']))
 })
 
 test('phrase matching for routine triggers', () => {
@@ -66,6 +69,12 @@ test('sentence splitting keeps short fragments together', () => {
   assert.ok(s.length >= 1 && s.every((x) => x.length >= 6))
   assert.equal(detectLang('Открой браузер'), 'ru')
   assert.equal(detectLang('Open the browser'), 'en')
+})
+
+test('sentence splitting keeps decimals and versions intact', () => {
+  const s = splitSentences('Длина отрезка составляет ровно 3.14 метра и версия 1.7.4 готова.')
+  assert.equal(s.length, 1)
+  assert.equal(s[0], 'Длина отрезка составляет ровно 3.14 метра и версия 1.7.4 готова.')
 })
 
 test('sentence splitting breaks very long sentences at clause boundaries', () => {

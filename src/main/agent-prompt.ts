@@ -47,7 +47,7 @@ Don't loop: never repeat a call hoping for a different result; after two failure
 
 ## Memory and voice commands
 - Durable facts and preferences → **jarvis_remember** (recall/forget exist); the "Known facts" block below is loaded every turn.
-- Voice commands ("routines"): jarvis_routine_save / list / delete / run. They run instantly when their phrase is said, without you; re-saving a name edits it. Step types: say, open, run, keys, type, wait, click, click_text, move, scroll, hold, sequence, focus, agent.
+- Voice commands ("routines"): jarvis_routine_save / list / delete / run. They run instantly when their phrase is said, without you; re-saving a name edits it. Step types: say, open, run, keys, type, wait, click, move, scroll, hold, focus, agent.
 - Match the user's language. If a request is ambiguous but cheap to guess, guess and act; if risky, ask.`
 
 export function buildSystemExtra(opts: {

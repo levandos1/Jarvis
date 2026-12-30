@@ -26,15 +26,18 @@ namespace JarvisNative
     /// </summary>
     internal static class Program
     {
-        static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 64 };
         static readonly object outGate = new object();
-        static readonly object inputGate = new object();
+        internal static readonly object inputGate = new object();
         static readonly BlockingCollection<Action> sta = new BlockingCollection<Action>();
         // window id -> scale of its latest screenshot (screenshot px / physical px)
         static readonly ConcurrentDictionary<long, double> scales = new ConcurrentDictionary<long, double>();
         static string tmpDir;
         static int busy;
-        static DateTime lastRequest = DateTime.UtcNow;
+        static long lastRequestTicks = DateTime.UtcNow.Ticks;
+        static int trimmedForIdle;
+
+        static JavaScriptSerializer NewJson() => new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 64 };
+        static void TouchRequest() { Interlocked.Exchange(ref lastRequestTicks, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref trimmedForIdle, 0); }
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);
 
@@ -55,14 +58,18 @@ namespace JarvisNative
             Uia.WarmUp();
             Write(new Dictionary<string, object> { ["id"] = 0, ["ok"] = true, ["result"] = "ready" });
 
-            // give memory back to Windows when idle (UIA / imaging caches grow during a scan)
+            // give memory back to Windows once per idle transition (UIA / imaging caches grow during a scan)
             var trim = new System.Threading.Timer(_ =>
             {
-                if (Interlocked.CompareExchange(ref busy, 0, 0) == 0 && (DateTime.UtcNow - lastRequest).TotalSeconds > 4)
+                var idleSec = (DateTime.UtcNow - new DateTime(Interlocked.Read(ref lastRequestTicks), DateTimeKind.Utc)).TotalSeconds;
+                if (Interlocked.CompareExchange(ref busy, 0, 0) == 0 && idleSec > 4 && Interlocked.Exchange(ref trimmedForIdle, 1) == 0)
                 {
+                    foreach (var k in scales.Keys) if (!IsWindow((IntPtr)k)) scales.TryRemove(k, out double _);
+                    Uia.PruneDead();
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
-                    SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
+                    using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                        SetProcessWorkingSetSize(me.Handle, (IntPtr)(-1), (IntPtr)(-1));
                 }
             }, null, 5000, 5000);
 
@@ -72,11 +79,11 @@ namespace JarvisNative
             {
                 if (line.Trim().Length == 0) continue;
                 var l = line;
-                lastRequest = DateTime.UtcNow;
+                TouchRequest();
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
                     Interlocked.Increment(ref busy);
-                    try { Handle(l); } finally { Interlocked.Decrement(ref busy); lastRequest = DateTime.UtcNow; }
+                    try { Handle(l); } finally { Interlocked.Decrement(ref busy); TouchRequest(); }
                 });
             }
             GC.KeepAlive(trim);
@@ -84,7 +91,7 @@ namespace JarvisNative
 
         static void Write(object o)
         {
-            var s = Json.Serialize(o);
+            var s = NewJson().Serialize(o);
             lock (outGate)
             {
                 Console.Out.WriteLine(s);
@@ -97,7 +104,8 @@ namespace JarvisNative
             object id = 0;
             try
             {
-                var req = Json.Deserialize<Dictionary<string, object>>(line);
+                var req = NewJson().Deserialize<Dictionary<string, object>>(line);
+                if (req == null) throw new Exception("empty request");
                 id = req.TryGetValue("id", out var i) ? i : 0;
                 var res = Dispatch(Str(req, "cmd"), req);
                 Write(new Dictionary<string, object> { ["id"] = id, ["ok"] = true, ["result"] = res });
@@ -114,7 +122,7 @@ namespace JarvisNative
         static bool Has(Dictionary<string, object> a, string k) => a.TryGetValue(k, out var v) && v != null;
         static int Int(Dictionary<string, object> a, string k, int d = 0) => Has(a, k) ? (int)Math.Round(Convert.ToDouble(a[k], System.Globalization.CultureInfo.InvariantCulture)) : d;
         static double Dbl(Dictionary<string, object> a, string k, double d = 0) => Has(a, k) ? Convert.ToDouble(a[k], System.Globalization.CultureInfo.InvariantCulture) : d;
-        static bool Bool(Dictionary<string, object> a, string k, bool d = false) => Has(a, k) ? (a[k] is bool b ? b : Str(a, k) == "true") : d;
+        static bool Bool(Dictionary<string, object> a, string k, bool d = false) => Has(a, k) ? (a[k] is bool b ? b : string.Equals(Str(a, k), "true", StringComparison.OrdinalIgnoreCase)) : d;
 
         static T OnSta<T>(Func<T> f)
         {
@@ -136,7 +144,7 @@ namespace JarvisNative
             if (id == 0 && Has(a, "app")) id = (long)Windows.Find(Str(a, "app"));
             var h = (IntPtr)id;
             if (required && (id == 0 || !IsWindow(h))) throw new Exception("window not found or closed: call list_windows / list_apps for current ids");
-            return h;
+            return !required && (id == 0 || !IsWindow(h)) ? IntPtr.Zero : h;
         }
 
         /// <summary>Window-relative screenshot coordinates → screen pixels.</summary>
@@ -239,12 +247,12 @@ namespace JarvisNative
                         double scale = 1;
                         if (Bool(a, "include_screenshot", true))
                         {
-                            Bitmap bmp = Windows.Capture(h, out var bounds);
-                            bmp = Windows.Fit(bmp, Int(a, "max_dim", 1600), out scale);
-                            var path = Str(a, "path") ?? Path.Combine(tmpDir, $"win-{(long)h}-{DateTime.UtcNow.Ticks}.jpg");
-                            Windows.SaveJpeg(bmp, path);
-                            res["screenshot"] = new Dictionary<string, object> { ["path"] = path, ["width"] = bmp.Width, ["height"] = bmp.Height, ["scale"] = scale, ["originX"] = bounds.L, ["originY"] = bounds.T };
-                            bmp.Dispose();
+                            using (var bmp = Windows.Fit(Windows.Capture(h, out var bounds), Int(a, "max_dim", 1600), out scale))
+                            {
+                                var path = Str(a, "path") ?? Path.Combine(tmpDir, $"win-{(long)h}-{Guid.NewGuid():N}.jpg");
+                                Windows.SaveJpeg(bmp, path);
+                                res["screenshot"] = new Dictionary<string, object> { ["path"] = path, ["width"] = bmp.Width, ["height"] = bmp.Height, ["scale"] = scale, ["originX"] = bounds.L, ["originY"] = bounds.T };
+                            }
                         }
                         else if (scales.TryGetValue((long)h, out var s0)) scale = s0;
                         scales[(long)h] = scale;
@@ -268,7 +276,7 @@ namespace JarvisNative
                     }
 
                 // ------------------------------------------------ window-relative input (window2 style)
-                case "click" when Has(a, "window") || Has(a, "element_index"):
+                case "click" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app") || Has(a, "element_index"):
                     {
                         var h = Target(a);
                         string button = Str(a, "mouse_button") ?? Str(a, "button") ?? "left";
@@ -329,7 +337,7 @@ namespace JarvisNative
                         }
                         return Done(h, a, $"typed {(Str(a, "text") ?? "").Length} characters");
                     }
-                case "scroll" when Has(a, "window"):
+                case "scroll" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app"):
                     {
                         var h = Target(a);
                         lock (inputGate)
@@ -346,7 +354,7 @@ namespace JarvisNative
                         }
                         return Done(h, a, "scrolled");
                     }
-                case "drag" when Has(a, "window"):
+                case "drag" when Has(a, "window") || Has(a, "hwnd") || Has(a, "app"):
                     {
                         var h = Target(a);
                         lock (inputGate)
@@ -501,7 +509,8 @@ namespace JarvisNative
                         IntPtr h = Has(a, "hwnd") ? (IntPtr)Convert.ToInt64(a["hwnd"]) : GetForegroundWindow();
                         return Uia.FlatScan(h, Int(a, "max", 260), Str(a, "query"));
                     }
-                case "uia_invoke": return Uia.FlatInvoke(Str(a, "id"), Has(a, "text") ? Str(a, "text") : null);
+                case "uia_invoke":
+                    lock (inputGate) return Uia.FlatInvoke(Str(a, "id"), Has(a, "text") ? Str(a, "text") : null);
                 case "screen_info":
                     return Screen.AllScreens.Select(s => new Dictionary<string, object> { ["x"] = s.Bounds.X, ["y"] = s.Bounds.Y, ["w"] = s.Bounds.Width, ["h"] = s.Bounds.Height, ["primary"] = s.Primary }).ToList();
                 case "clipboard_get": return OnSta(() => { try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { return ""; } });

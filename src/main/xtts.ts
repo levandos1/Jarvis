@@ -1,4 +1,5 @@
 import { spawn, ChildProcess } from 'child_process'
+import { randomBytes } from 'crypto'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { createServer } from 'net'
@@ -35,6 +36,8 @@ export class XttsSidecar extends EventEmitter {
   lastUsed = Date.now()
   private idleTimer: NodeJS.Timeout | null = null
   private failCooldownUntil = 0
+  private stopGen = 0
+  private authToken = ''
   idleMinutes = 10
 
   paths() {
@@ -173,13 +176,16 @@ export class XttsSidecar extends EventEmitter {
   }
 
   private async start() {
+    const gen = this.stopGen
     if (!this.available()) throw new Error('voice clone is not installed')
     this.set('starting')
     this.lastError = ''
     this.syncBundledFiles()
     this.port = await freePort()
+    this.authToken = randomBytes(24).toString('hex')
     const p = this.paths()
     await this.killStale()
+    if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
     const userClone = join(dataDir(), 'clone')
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
     if (p.script.startsWith(userClone)) {
@@ -190,10 +196,14 @@ export class XttsSidecar extends EventEmitter {
       env.TORCH_HOME = join(cacheRoot, 'torch')
       env.XDG_CACHE_HOME = cacheRoot
     }
-    const proc = spawn(p.python, [p.script, '--refs', p.refs, '--port', String(this.port), '--eq', '0.5', '--parent', String(process.pid)], {
-      windowsHide: true,
-      env
-    })
+    const proc = spawn(
+      p.python,
+      [p.script, '--refs', p.refs, '--port', String(this.port), '--eq', '0.5', '--parent', String(process.pid), '--token', this.authToken],
+      {
+        windowsHide: true,
+        env
+      }
+    )
     this.proc = proc
     let log = ''
     const logFile = join(logDir(), 'clone.log')
@@ -227,6 +237,7 @@ export class XttsSidecar extends EventEmitter {
     })
     const t0 = Date.now()
     while (Date.now() - t0 < 240_000) {
+      if (gen !== this.stopGen) throw new Error('clone engine start cancelled')
       if (!this.proc) {
         await new Promise((r) => setTimeout(r, 300)) // let the 'close' handler fill lastError
         throw new Error('clone engine exited: ' + this.lastError)
@@ -243,7 +254,9 @@ export class XttsSidecar extends EventEmitter {
       await new Promise((r) => setTimeout(r, 1000))
     }
     this.stop()
+    this.lastError = 'clone engine start timeout'
     this.failCooldownUntil = Date.now() + 15_000
+    this.set('error')
     throw new Error('clone engine start timeout')
   }
 
@@ -264,7 +277,10 @@ export class XttsSidecar extends EventEmitter {
     await this.ensure()
     const res = await fetch(`http://127.0.0.1:${this.port}/tts`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(this.authToken ? { authorization: `Bearer ${this.authToken}` } : {})
+      },
       body: JSON.stringify({ text, lang, speed }),
       signal: AbortSignal.timeout(60_000)
     })
@@ -273,6 +289,7 @@ export class XttsSidecar extends EventEmitter {
   }
 
   stop() {
+    this.stopGen++
     if (this.idleTimer) clearInterval(this.idleTimer)
     this.idleTimer = null
     this.failCooldownUntil = 0

@@ -72,6 +72,14 @@ export class WinBridge {
         ? spawn(nativePath(), [], { windowsHide: true })
         : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath()], { windowsHide: true })
       this.proc = p
+      const startTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        this.ready = null
+        try { p.kill() } catch {}
+        reject(new Error('bridge start timeout'))
+      }, 20000)
+      let settled = false
       const rl = createInterface({ input: p.stdout })
       rl.on('line', (line) => {
         let m: any
@@ -80,7 +88,14 @@ export class WinBridge {
         } catch {
           return
         }
-        if (m.id === 0) return resolve()
+        if (m.id === 0) {
+          if (!settled) {
+            settled = true
+            clearTimeout(startTimer)
+            resolve()
+          }
+          return
+        }
         const job = this.pending.get(m.id)
         if (!job) return
         clearTimeout(job.timer)
@@ -89,6 +104,11 @@ export class WinBridge {
       })
       p.stderr.on('data', (d) => console.warn('[bridge]', d.toString().trim()))
       p.on('exit', () => {
+        clearTimeout(startTimer)
+        if (!settled) {
+          settled = true
+          reject(new Error('bridge exited during startup'))
+        }
         this.proc = null
         this.ready = null
         for (const j of this.pending.values()) {
@@ -97,7 +117,6 @@ export class WinBridge {
         }
         this.pending.clear()
       })
-      setTimeout(() => reject(new Error('bridge start timeout')), 20000)
     })
     return this.ready
   }

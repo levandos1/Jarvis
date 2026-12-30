@@ -40,6 +40,8 @@ export class SpeechEngine extends EventEmitter {
   private mode: 'wake' | 'command' = 'wake'
   private child: ChildProcess | null = null
   private childReady = false
+  private childCrashes = 0
+  private childBackoff: NodeJS.Timeout | null = null
   private childIdle: NodeJS.Timeout | null = null
   private queue: Job[] = []
   private inFlight: Job | null = null
@@ -64,6 +66,7 @@ export class SpeechEngine extends EventEmitter {
     // English recogniser: the chosen one, or any installed alternative
     const haveEn = existsSync(p.parakeetDir) || existsSync(p.whisperDir(whisperKind(s))) || existsSync(p.whisperDir('base'))
     if (!haveEn) miss.push('parakeet-en')
+    if (s.sttLanguage !== 'en' && !existsSync(p.gigaDir)) miss.push('gigaam-ru')
     return miss
   }
 
@@ -128,9 +131,14 @@ export class SpeechEngine extends EventEmitter {
     this.child = c
     this.childReady = false
     c.stderr?.on('data', (d) => console.warn('[asr]', String(d).trim().slice(0, 300)))
-    c.on('message', (m: any) => this.onChild(m))
+    c.on('error', (err) => console.warn('[asr] spawn error:', err.message))
+    c.on('message', (m: any) => {
+      if (m?.type === 'ready') this.childCrashes = 0
+      this.onChild(m)
+    })
     c.on('exit', () => {
       if (this.child === c) {
+        const wasReady = this.childReady
         this.child = null
         this.childReady = false
         if (this.inFlight) {
@@ -139,7 +147,22 @@ export class SpeechEngine extends EventEmitter {
           this.emit('event', { type: 'busy', on: false })
           this.emit('event', { type: 'noResult' })
         }
-        if (this.queue.length) this.ensureChild()
+        if (this.queue.length) {
+          if (wasReady) {
+            this.childCrashes = 0
+            this.ensureChild()
+          } else if (this.childCrashes < 4) {
+            const delay = 1000 * 2 ** this.childCrashes++
+            if (this.childBackoff) clearTimeout(this.childBackoff)
+            this.childBackoff = setTimeout(() => {
+              this.childBackoff = null
+              if (this.queue.length) this.ensureChild()
+            }, delay)
+          } else {
+            this.queue.length = 0
+            this.emit('event', { type: 'error', error: 'ASR process crashed repeatedly', soft: true })
+          }
+        }
       }
     })
     c.send({
@@ -167,9 +190,16 @@ export class SpeechEngine extends EventEmitter {
   private killChild() {
     if (this.childIdle) clearTimeout(this.childIdle)
     this.childIdle = null
+    if (this.childBackoff) clearTimeout(this.childBackoff)
+    this.childBackoff = null
     const c = this.child
     this.child = null
     this.childReady = false
+    if (this.inFlight) {
+      this.inFlight = null
+      this.emit('event', { type: 'busy', on: false })
+      this.emit('event', { type: 'noResult' })
+    }
     try {
       c?.kill()
     } catch {}

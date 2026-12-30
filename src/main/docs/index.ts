@@ -1,8 +1,8 @@
 // Document toolkit entry points used by the MCP tools (read / create / edit / convert office documents).
 import { app, shell } from 'electron'
-import { existsSync, mkdirSync, writeFileSync } from 'fs'
-import { basename, dirname, extname, isAbsolute, join } from 'path'
-import type { DeckSpec, DocSpec } from './spec'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'path'
+import { imageSize, type DeckSpec, type DocSpec } from './spec'
 import { buildDocx } from './docx'
 import { buildPptx } from './pptx'
 import { specToHtml, htmlToPdf, docxToHtml } from './pdf'
@@ -25,7 +25,14 @@ const hash = (s: string) => createHash('sha1').update(s).digest('hex').slice(0, 
 /** Mermaid → PNG (cached by source + theme) */
 export async function makeDiagram(code: string, theme: DiagramTheme, width?: number, out?: string) {
   const p = out ? outPath(out, 'diagram', '.png', true) : join(assetsDir(), `diagram-${hash(theme + code)}-${width ?? 0}.png`)
-  if (!out && existsSync(p)) return { path: p, w: 0, h: 0 }
+  if (!out && existsSync(p)) {
+    try {
+      const sz = imageSize(readFileSync(p))
+      return { path: p, w: sz?.w ?? 0, h: sz?.h ?? 0 }
+    } catch {
+      return { path: p, w: 0, h: 0 }
+    }
+  }
   return renderMermaid(code, p, { theme, width })
 }
 
@@ -72,14 +79,30 @@ async function prepareDeck(spec: DeckSpec): Promise<DeckSpec> {
 /** absolute output path with the right extension; never silently replaces an existing file unless overwrite */
 export function outPath(name: string | undefined, fallbackTitle: string, ext: string, overwrite = false): string {
   const safe = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'document'
-  let p = name ? (isAbsolute(name) ? name : join(docsDir(), name)) : join(docsDir(), safe(fallbackTitle))
-  if (extname(p).toLowerCase() !== ext) p += ext
+  const root = docsDir()
+  let p: string
+  if (name) {
+    if (isAbsolute(name)) {
+      p = resolve(name)
+    } else {
+      const candidate = resolve(root, name)
+      const rel = relative(root, candidate)
+      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error('output path escapes Documents/Jarvis')
+      p = candidate
+    }
+  } else {
+    p = join(root, safe(fallbackTitle))
+  }
+  const actualExt = extname(p)
+  if (actualExt.toLowerCase() !== ext.toLowerCase()) p += ext
   mkdirSync(dirname(p), { recursive: true })
   if (overwrite || !existsSync(p)) return p
-  for (let i = 2; ; i++) {
-    const q = join(dirname(p), `${basename(p, ext)} (${i})${ext}`)
+  const stem = basename(p, extname(p))
+  for (let i = 2; i < 10_000; i++) {
+    const q = join(dirname(p), `${stem} (${i})${ext}`)
     if (!existsSync(q)) return q
   }
+  throw new Error(`too many existing copies of ${stem}${ext}`)
 }
 
 const open = (p: string) => void shell.openPath(p)
@@ -113,8 +136,10 @@ export async function createDeck(input: DeckSpec, o: { path?: string; overwrite?
     try {
       const via = await convertWithOffice(p, 'pdf', pdf)
       extra = `\nPDF copy (${via}): ${pdf}`
-    } catch {
-      extra = '\nno PowerPoint/LibreOffice on this PC, so no PDF copy (the .pptx opens in PowerPoint, Google Slides or LibreOffice)'
+    } catch (e: any) {
+      extra = e?.message === 'no-office'
+        ? '\nno PowerPoint/LibreOffice on this PC, so no PDF copy (the .pptx opens in PowerPoint, Google Slides or LibreOffice)'
+        : `\nPDF export failed: ${e?.message || e}`
     }
   }
   if (o.open) open(p)

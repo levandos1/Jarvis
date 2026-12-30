@@ -1331,7 +1331,7 @@ export class JarvisMcp {
         const g = await this.consent()
         if (g) return g
         if (!a.text && !a.window) return err('give text or window')
-        const r = await c.waitFor({ text: a.text, window: a.window, gone: a.gone, timeoutSec: a.timeout })
+        const r = await c.waitFor({ text: a.text, window: a.window, gone: a.gone, timeoutSec: a.timeout, epoch: c.begin() })
         return r.ok ? text(r.detail) : err(r.detail)
       }
     )

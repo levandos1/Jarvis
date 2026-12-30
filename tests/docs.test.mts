@@ -1,7 +1,7 @@
 // Document toolkit: create → read back → edit, for DOCX and PPTX (pure Node, no Electron needed).
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { buildDocx } from '../src/main/docs/docx.ts'
@@ -11,10 +11,16 @@ import { editDocx, editPptx } from '../src/main/docs/edit.ts'
 import { COURSEWORK, DECK } from './fixtures/docs-specs.mts'
 
 const dir = mkdtempSync(join(tmpdir(), 'jarvis-docs-'))
+after(() => rmSync(dir, { recursive: true, force: true }))
+
+async function makeCoursework(name: string) {
+  const p = join(dir, name)
+  writeFileSync(p, await buildDocx(COURSEWORK))
+  return p
+}
 
 test('docx: GOST coursework builds and reads back with headings, lists and table', async () => {
-  const p = join(dir, 'kurs.docx')
-  writeFileSync(p, await buildDocx(COURSEWORK))
+  const p = await makeCoursework('kurs-build.docx')
   const t = await readDocument(p)
   assert.match(t, /^DOCX · \d+ paragraphs · 1 tables/)
   assert.match(t, /# ВВЕДЕНИЕ/)
@@ -26,7 +32,7 @@ test('docx: GOST coursework builds and reads back with headings, lists and table
 })
 
 test('docx: edits keep indexes of the original file and formatting', async () => {
-  const p = join(dir, 'kurs.docx')
+  const p = await makeCoursework('kurs-edit-src.docx')
   const before = await readDocument(p)
   const idx = (re: RegExp) => +new RegExp(String.raw`\[#(\d+)\] [^\n]*` + re.source).exec(before)![1]
   const intro = idx(/Цель работы/)
@@ -54,7 +60,7 @@ test('docx: edits keep indexes of the original file and formatting', async () =>
 })
 
 test('docx: replace_text across differently formatted runs', async () => {
-  const p = join(dir, 'kurs.docx')
+  const p = await makeCoursework('kurs-span-src.docx')
   const out = join(dir, 'kurs-span.docx')
   // "**быстрым ростом** объёма" is split into a bold run and a normal run
   await editDocx(p, [{ op: 'replace_text', find: 'ростом объёма', replace: 'увеличением объёма' }], out, join(dir, 'bak'))

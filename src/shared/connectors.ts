@@ -170,12 +170,15 @@ export function fromPreset(p: ConnectorPreset, values: Record<string, string>): 
   for (const f of p.fields ?? []) {
     const v = (values[f.key] ?? f.value ?? '').trim()
     if (!v) continue
-    if (f.to === 'header') c.headers[f.name!] = (f.template ?? '{v}').replace('{v}', v)
+    if (f.to === 'header') c.headers[f.name!] = (f.template ?? '{v}').replace('{v}', () => v)
     else if (f.to === 'env') c.env[f.name!] = v
     else if (f.to === 'oauthClientId') oauth.clientId = v
     else if (f.to === 'oauthClientSecret') oauth.clientSecret = v
     else if (f.to === 'scope') oauth.scope = v
-    else if (f.to === 'arg') args.push(/\s/.test(v) ? `"${v}"` : v)
+    else if (f.to === 'arg') {
+      const safe = v.replace(/[\r\n"]/g, '')
+      if (safe) args.push(/\s/.test(safe) ? `"${safe}"` : safe)
+    }
   }
   if (Object.keys(oauth).length) c.oauth = oauth
   if (args.length && c.command) c.command += ' ' + args.join(' ')

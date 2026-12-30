@@ -104,6 +104,7 @@ class TestNumberNormalization(unittest.TestCase):
 
     def test_english_keeps_digits(self):
         self.assertEqual(prepare_text('test 42', 'en'), 'test 42')
+        self.assertEqual(prepare_text('Open Word and Steam in Windows', 'en'), 'Open Word and Steam in Windows')
 
     def test_configure_local_cache_env_scopes_clone_dir(self):
         clone_env = configure_local_cache_env(r'C:\Users\Test\AppData\Roaming\Jarvis\clone', {})
