@@ -43,8 +43,8 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 // memory: network and audio services run inside the main process instead of two extra processes.
 // (No process-per-site: sharing one renderer between the opaque main window and the transparent HUD / overlay makes
 // those windows paint an opaque background on Windows — the whole screen went dark during computer use.)
-app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess')
-app.commandLine.appendSwitch('disable-features', 'AudioServiceOutOfProcess,SpareRendererForSitePerProcess,CalculateNativeWinOcclusion')
+app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess,ChromeWideEchoCancellation')
+app.commandLine.appendSwitch('disable-features', 'AudioServiceOutOfProcess,SpareRendererForSitePerProcess,CalculateNativeWinOcclusion,WebRtcHideLocalIpsWithMdns')
 
 let assistant: Assistant
 let mainWin: BrowserWindow | null = null

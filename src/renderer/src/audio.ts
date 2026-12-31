@@ -38,7 +38,7 @@ async function startMic() {
   currentMic = id
   const baseConstraints = {
     channelCount: 1,
-    echoCancellation: true,
+    echoCancellation: settings?.aecLoopback !== false,
     noiseSuppression: true,
     autoGainControl: true
   }
@@ -159,132 +159,14 @@ let levelTimer: number | null = null
 let stopEpoch = 0
 const cancelledIds = new Set<string>()
 
-// WebRTC AEC3 loopback so Chromium's echo canceller receives the exact AudioContext playback reference
-let aecActive = false
-let aecDest: MediaStreamAudioDestinationNode | null = null
-let aecPc1: RTCPeerConnection | null = null
-let aecPc2: RTCPeerConnection | null = null
-let aecAudioEl: HTMLAudioElement | null = null
-let aecGen = 0
-let aecConnectTimer: number | null = null
-
+// Direct AudioContext output paired with Chromium's ChromeWideEchoCancellation (zero RTCPeerConnection/UDP/mDNS sockets,
+// so Windows Firewall never prompts for private network access).
 function connectDirectOut() {
   if (!outBus || !outCtx) return
   try {
     outBus.disconnect()
   } catch {}
   outBus.connect(outCtx.destination)
-}
-
-function teardownAecLoopback(reconnectDirect = true) {
-  aecGen++
-  if (aecConnectTimer !== null) {
-    clearTimeout(aecConnectTimer)
-    aecConnectTimer = null
-  }
-  aecActive = false
-  if (reconnectDirect) connectDirectOut()
-  try {
-    aecPc1?.close()
-  } catch {}
-  try {
-    aecPc2?.close()
-  } catch {}
-  if (aecAudioEl) {
-    try {
-      aecAudioEl.pause()
-      aecAudioEl.srcObject = null
-      aecAudioEl.remove()
-    } catch {}
-  }
-  aecPc1 = null
-  aecPc2 = null
-  aecAudioEl = null
-  aecDest = null
-}
-
-async function setupAecLoopback() {
-  if (!outCtx || !outBus) return
-  if (settings?.aecLoopback === false) {
-    teardownAecLoopback(true)
-    api.send(IPC.micLog, 'AEC3 loopback disabled (direct AudioContext output)')
-    return
-  }
-  if (aecActive) return
-  teardownAecLoopback(true)
-  const gen = ++aecGen
-  if (typeof RTCPeerConnection === 'undefined' || !outCtx.createMediaStreamDestination) {
-    api.send(IPC.micLog, 'AEC3 loopback unavailable, using direct output')
-    return
-  }
-  try {
-    const dest = outCtx.createMediaStreamDestination()
-    const pc1 = new RTCPeerConnection()
-    const pc2 = new RTCPeerConnection()
-    const el = document.createElement('audio')
-    el.autoplay = true
-    el.style.display = 'none'
-    document.body.appendChild(el)
-
-    aecDest = dest
-    aecPc1 = pc1
-    aecPc2 = pc2
-    aecAudioEl = el
-
-    const fallback = (reason: string) => {
-      if (gen !== aecGen) return
-      api.send(IPC.micLog, `AEC3 loopback fallback to direct output: ${reason}`)
-      teardownAecLoopback(true)
-    }
-
-    pc1.onicecandidate = (e) => {
-      if (e.candidate) void pc2.addIceCandidate(e.candidate).catch(() => {})
-    }
-    pc2.onicecandidate = (e) => {
-      if (e.candidate) void pc1.addIceCandidate(e.candidate).catch(() => {})
-    }
-    pc2.ontrack = (e) => {
-      if (gen !== aecGen) return
-      el.srcObject = e.streams[0] ?? new MediaStream([e.track])
-      void el.play().catch(() => fallback('audio.play() rejected'))
-    }
-    const onState = () => {
-      if (gen !== aecGen) return
-      if (pc2.connectionState === 'connected') {
-        if (aecConnectTimer !== null) {
-          clearTimeout(aecConnectTimer)
-          aecConnectTimer = null
-        }
-        try {
-          outBus?.disconnect()
-        } catch {}
-        outBus?.connect(dest)
-        aecActive = true
-        api.send(IPC.micLog, 'AEC3 loopback active')
-      } else if (pc2.connectionState === 'failed' || pc2.connectionState === 'disconnected' || pc2.connectionState === 'closed') {
-        fallback(`pc2 state=${pc2.connectionState}`)
-      }
-    }
-    pc2.onconnectionstatechange = onState
-
-    for (const track of dest.stream.getTracks()) pc1.addTrack(track, dest.stream)
-    const offer = await pc1.createOffer({ offerToReceiveAudio: true })
-    if (gen !== aecGen) return
-    await pc1.setLocalDescription(offer)
-    await pc2.setRemoteDescription(offer)
-    const answer = await pc2.createAnswer()
-    if (gen !== aecGen) return
-    await pc2.setLocalDescription(answer)
-    await pc1.setRemoteDescription(answer)
-
-    aecConnectTimer = window.setTimeout(() => {
-      if (gen === aecGen && !aecActive) fallback('connect timeout (1500ms)')
-    }, 1500)
-  } catch (e: any) {
-    if (gen !== aecGen) return
-    api.send(IPC.micLog, `AEC3 loopback error: ${e?.message || e}`)
-    teardownAecLoopback(true)
-  }
 }
 
 function buildFxChain(ctx: AudioContext, dest: AudioNode): { input: AudioNode; gain: GainNode } {
@@ -338,7 +220,8 @@ function ensureOut() {
     const fx = buildFxChain(outCtx, duckGain)
     fxInput = fx.input
     fxGain = fx.gain
-    void setupAecLoopback()
+    connectDirectOut()
+    api.send(IPC.micLog, `output ready (AEC3=${settings?.aecLoopback !== false ? 'on' : 'off'}, no WebRTC sockets)`)
   }
   return outCtx
 }
@@ -464,8 +347,7 @@ async function main() {
     const aecChanged = (s.aecLoopback !== false) !== currentAec
     currentAec = s.aecLoopback !== false
     settings = s
-    if (changed) void startMic()
-    if (aecChanged && outCtx) void setupAecLoopback()
+    if (changed || aecChanged) void startMic()
   })
   api.on(IPC.ttsPlay, (req: any) => void play(req))
   api.on(IPC.ttsDuck, (gain: number) => setDuck(typeof gain === 'number' ? gain : 1))

@@ -428,21 +428,11 @@ export class Assistant extends EventEmitter implements Hub {
     if (source !== 'auto') this.vramMonitor.policy.grantManualGrace()
     this.vramMonitor.sync()
     this.emitStatus()
-    const ru = this.lastLang === 'ru'
     if (this.f5.state === 'ready') {
       this.announceReadyOnLoad = false
       void this.playCanned('vram_on')
       return 'local voice is already ready'
     }
-    const msg =
-      source === 'auto'
-        ? ru
-          ? '🔊 Видеопамять освободилась — загружаю голос обратно…'
-          : '🔊 GPU memory cleared — reloading local voice…'
-        : ru
-          ? '🔊 Загружаю локальный голос обратно…'
-          : '🔊 Reloading local voice…'
-    this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
     if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
     if (!this.loadingClipPlayedForBoot) {
       this.loadingClipPlayedForBoot = true
@@ -616,12 +606,15 @@ export class Assistant extends EventEmitter implements Hub {
     ]
   }
 
-  private showVoiceLoading(lang: 'ru' | 'en') {
-    this.voiceLoadingSubtitle = true
-    if (this.voiceLoadingTimer) clearTimeout(this.voiceLoadingTimer)
-    this.emit('subtitle', lang === 'ru' ? 'Голос ещё загружается…' : 'Voice is still loading…')
-    // Safety net: clear even if no state transition fires
-    this.voiceLoadingTimer = setTimeout(() => this.clearVoiceLoading(), 12000)
+  private triggerLoadingClip() {
+    if (this.voiceVramPaused || this.loadingClipPlayedForBoot || !this.settings().voiceEnabled) return
+    this.loadingClipPlayedForBoot = true
+    this.announceReadyOnLoad = true
+    void this.playCanned('loading')
+  }
+
+  private showVoiceLoading(_lang: 'ru' | 'en') {
+    this.triggerLoadingClip()
   }
 
   private clearVoiceLoading() {
@@ -794,7 +787,8 @@ export class Assistant extends EventEmitter implements Hub {
         wav = this.ackCache.get(`${voice}|${line}`)
         if (!wav) {
           if (this.tts.isF5Voice(voice) && this.f5.state !== 'ready') {
-            this.showVoiceLoading(lang)
+            if (!this.voiceVramPaused && this.f5.state === 'off') void this.f5.ensure().catch(() => {})
+            this.triggerLoadingClip()
             return
           }
           // not pre-built yet (e.g. time of day rolled over): synthesise on the fly and warm the rest
@@ -978,14 +972,7 @@ export class Assistant extends EventEmitter implements Hub {
     const targetVoice = this.lastLang === 'ru' ? curS.voiceRu : curS.voiceEn
     if (curS.voiceEnabled && this.tts.isF5Voice(targetVoice) && this.f5.state !== 'ready' && !this.voiceVramPaused) {
       if (this.f5.state === 'off') void this.f5.ensure().catch(() => {})
-      const msg = this.lastLang === 'ru' ? '⏳ Голос Джарвиса ещё загружается — отвечу текстом, пока он не готов.' : '⏳ Jarvis voice is still loading — I will reply in text until it is ready.'
-      this.emit('chat', { id: uid(), kind: 'system', text: msg, at: Date.now() } satisfies ChatItem)
-      this.showVoiceLoading(this.lastLang)
-      if (!this.loadingClipPlayedForBoot) {
-        this.loadingClipPlayedForBoot = true
-        this.announceReadyOnLoad = true
-        void this.playCanned('loading', { subtitle: false })
-      }
+      this.triggerLoadingClip()
     }
 
     if (isStopCommand(text)) {
