@@ -8,7 +8,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/levandos1/jarvis-agent.git"
+    "url": "https://github.com/levandos1/Jarvis.git"
   },
   "scripts": {
     "dev": "electron-vite dev",
@@ -141,9 +141,9 @@
       {
         "provider": "github",
         "owner": "levandos1",
-        "repo": "jarvis-agent"
+        "repo": "Jarvis"
       }
     ]
   },
-  "homepage": "https://github.com/levandos1/jarvis-agent"
+  "homepage": "https://github.com/levandos1/Jarvis"
 }

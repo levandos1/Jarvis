@@ -514,39 +514,73 @@ export async function migrateAppFolder(opts: {
   }
 }
 
-export function spawnPostQuitAppMoveFinish(opts: {
+export function buildPostQuitAppMoveScript(opts: {
   pid: number
-  oldAppDir: string
-  oldDataDir: string
-  newAppDir: string
-  defaultAppData: string
-  exeName?: string
-}): void {
-  const exeName = opts.exeName || 'Jarvis.exe'
-  const oldApp = opts.oldAppDir.replace(/[\\/]+$/, '')
-  const newApp = opts.newAppDir.replace(/[\\/]+$/, '')
-  const oldData = opts.oldDataDir.replace(/[\\/]+$/, '')
-  const dataInsideOldApp = isSubPath(oldApp, oldData) || oldApp.toLowerCase() === oldData.toLowerCase()
-  const oldDataIsAppData = samePath(oldData, opts.defaultAppData)
-  const redirectPath = join(opts.defaultAppData, STORAGE_REDIRECT_FILE)
-  const scriptPath = join(tmpdir(), `jarvis-app-move-${process.pid}-${Date.now()}.ps1`)
+  dataInsideOldApp: boolean
+  oldDataIsAppData: boolean
+}): string {
+  const removeOldDataLine = opts.dataInsideOldApp
+    ? ''
+    : opts.oldDataIsAppData
+      ? `  foreach ($sub in @('models', 'clone', 'tmp')) { Remove-DirRobust (Join-Path $oldData $sub) }`
+      : `  Remove-DirRobust $oldData`
+  const doneCheck = opts.dataInsideOldApp
+    ? `  if (-not (Test-Path -LiteralPath $oldApp)) { break }`
+    : opts.oldDataIsAppData
+      ? `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'models')) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'clone'))) { break }`
+      : `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath $oldData)) { break }`
 
   // Pass all paths via environment variables (no single-quote interpolation / Unicode quote injection)
   // and save with UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII characters accurately.
-  const ps = [
+  return [
+    `$logFile = Join-Path $env:TEMP 'jarvis-app-move.log'`,
+    `function Write-MoveLog([string]$msg) { try { Add-Content -LiteralPath $logFile -Value ("$(Get-Date -Format o) " + $msg) -Encoding utf8 } catch {} }`,
+    `Set-Location -LiteralPath $env:TEMP`,
     `$targetPid = ${opts.pid}`,
-    `Wait-Process -Id $targetPid -Timeout 15 -ErrorAction SilentlyContinue`,
-    `Start-Sleep -Milliseconds 700`,
+    `Wait-Process -Id $targetPid -Timeout 20 -ErrorAction SilentlyContinue`,
+    `Start-Sleep -Milliseconds 800`,
     `$oldApp = $env:J_OLD_APP`,
     `$newApp = $env:J_NEW_APP`,
     `$oldData = $env:J_OLD_DATA`,
     `$oldPrefix = $oldApp + '\\'`,
+    `$oldDataPrefix = $oldData + '\\'`,
+    `$newPrefix = $newApp + '\\'`,
     `$newExe = Join-Path $newApp $env:J_EXE_NAME`,
+    `Write-MoveLog "Start move finish: oldApp=$oldApp newApp=$newApp oldData=$oldData"`,
     `function Replace-Prefix([string]$val) {`,
     `  if (-not $val) { return $null }`,
     `  if ($val.Equals($oldApp, [StringComparison]::OrdinalIgnoreCase)) { return $newApp }`,
     `  if ($val.StartsWith($oldPrefix, [StringComparison]::OrdinalIgnoreCase)) { return $newApp + $val.Substring($oldApp.Length) }`,
     `  return $null`,
+    `}`,
+    `function Is-UnderOld([string]$val) {`,
+    `  if (-not $val) { return $false }`,
+    `  if ($val.StartsWith($newPrefix, [StringComparison]::OrdinalIgnoreCase) -or $val.Equals($newApp, [StringComparison]::OrdinalIgnoreCase)) { return $false }`,
+    `  if ($val.IndexOf($oldPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $val.Equals($oldApp, [StringComparison]::OrdinalIgnoreCase)) { return $true }`,
+    opts.dataInsideOldApp || opts.oldDataIsAppData
+      ? `  return $false`
+      : `  return ($val.IndexOf($oldDataPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $val.Equals($oldData, [StringComparison]::OrdinalIgnoreCase))`,
+    `}`,
+    `function Stop-OldHandles {`,
+    `  try {`,
+    `    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {`,
+    `      if ($_.ProcessId -eq $PID) { return }`,
+    `      $exe = [string]$_.ExecutablePath`,
+    `      $cmd = [string]$_.CommandLine`,
+    `      if ((Is-UnderOld $exe) -or (Is-UnderOld $cmd)) {`,
+    `        Write-MoveLog "Stopping stale process $($_.ProcessId): $($_.Name)"`,
+    `        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue`,
+    `      }`,
+    `    }`,
+    `  } catch {}`,
+    `}`,
+    `function Remove-DirRobust([string]$dir) {`,
+    `  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return }`,
+    `  try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue } catch {}`,
+    `  if (Test-Path -LiteralPath $dir) {`,
+    `    $ext = if ($dir.StartsWith('\\\\?\\')) { $dir } else { '\\\\?\\' + $dir }`,
+    `    try { & cmd.exe /d /c "rmdir /s /q ""$ext""" | Out-Null } catch {}`,
+    `  }`,
     `}`,
     // Update Desktop & Start Menu shortcuts pointing at the old folder
     `try {`,
@@ -595,31 +629,45 @@ export function spawnPostQuitAppMoveFinish(opts: {
     `    }`,
     `  }`,
     `} catch {}`,
-    // Remove old folders cleanly once handles are released (never wipe AppData configs/memory!)
-    `for ($i = 0; $i -lt 5; $i++) {`,
-    `  if (Test-Path -LiteralPath $oldApp) { Remove-Item -LiteralPath $oldApp -Recurse -Force -ErrorAction SilentlyContinue }`,
-    dataInsideOldApp
-      ? ''
-      : oldDataIsAppData
-        ? `  foreach ($sub in @('models', 'clone', 'tmp')) { $p = Join-Path $oldData $sub; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } }`
-        : `  if (Test-Path -LiteralPath $oldData) { Remove-Item -LiteralPath $oldData -Recurse -Force -ErrorAction SilentlyContinue }`,
-    dataInsideOldApp
-      ? `  if (-not (Test-Path -LiteralPath $oldApp)) { break }`
-      : oldDataIsAppData
-        ? `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'models')) -and -not (Test-Path -LiteralPath (Join-Path $oldData 'clone'))) { break }`
-        : `  if (-not (Test-Path -LiteralPath $oldApp) -and -not (Test-Path -LiteralPath $oldData)) { break }`,
-    `  Start-Sleep -Milliseconds 600`,
+    // Release any lingering child handles and remove old folders cleanly (never wipe AppData configs/memory!)
+    `for ($i = 0; $i -lt 20; $i++) {`,
+    `  if ($i -eq 0 -or $i -eq 3 -or $i -eq 8) { Stop-OldHandles }`,
+    `  Remove-DirRobust $oldApp`,
+    removeOldDataLine,
+    doneCheck,
+    `  Start-Sleep -Milliseconds 750`,
     `}`,
+    `if (Test-Path -LiteralPath $oldApp) { Write-MoveLog "WARN: oldApp still exists after retries: $oldApp" } else { Write-MoveLog "Removed oldApp cleanly" }`,
     `if ($env:J_REDIRECT) { Remove-Item -LiteralPath $env:J_REDIRECT -Force -ErrorAction SilentlyContinue }`,
     `if (Test-Path -LiteralPath $newExe) { Start-Process -FilePath $newExe -WorkingDirectory $newApp }`,
     `Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue`
   ].filter(Boolean).join('\r\n')
+}
 
+export function spawnPostQuitAppMoveFinish(opts: {
+  pid: number
+  oldAppDir: string
+  oldDataDir: string
+  newAppDir: string
+  defaultAppData: string
+  exeName?: string
+}): void {
+  const exeName = opts.exeName || 'Jarvis.exe'
+  const oldApp = opts.oldAppDir.replace(/[\\/]+$/, '')
+  const newApp = opts.newAppDir.replace(/[\\/]+$/, '')
+  const oldData = opts.oldDataDir.replace(/[\\/]+$/, '')
+  const dataInsideOldApp = isSubPath(oldApp, oldData) || oldApp.toLowerCase() === oldData.toLowerCase()
+  const oldDataIsAppData = samePath(oldData, opts.defaultAppData)
+  const redirectPath = join(opts.defaultAppData, STORAGE_REDIRECT_FILE)
+  const scriptPath = join(tmpdir(), `jarvis-app-move-${process.pid}-${Date.now()}.ps1`)
+
+  const ps = buildPostQuitAppMoveScript({ pid: opts.pid, dataInsideOldApp, oldDataIsAppData })
   writeFileSync(scriptPath, '\uFEFF' + ps, 'utf8')
   const child = spawn(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
     {
+      cwd: tmpdir(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true,

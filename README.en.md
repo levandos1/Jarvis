@@ -17,7 +17,7 @@ A local voice-first AI desktop assistant for Windows 10/11 x64 powered by `openc
 
 ## Installation (Windows 10/11 x64)
 
-1. Download **`Jarvis-Setup-x.y.z.exe`** from [Releases](https://github.com/levandos1/jarvis-agent/releases) and verify its `SHA-256` against `SHA256SUMS.txt` (unsigned installer).
+1. Download **`Jarvis-Setup-x.y.z.exe`** from [Releases](https://github.com/levandos1/Jarvis/releases) and verify its `SHA-256` against `SHA256SUMS.txt` (unsigned installer).
 2. Choose an install location:
    - default: `%LOCALAPPDATA%\Programs\Jarvis`;
    - or any drive/folder (e.g. `E:\` → automatically creates `E:\Jarvis` in portable mode).
@@ -37,8 +37,8 @@ A local voice-first AI desktop assistant for Windows 10/11 x64 powered by `openc
 Requires **Node.js 22+**, Git, and the **.NET 8 SDK**.
 
 ```bash
-git clone https://github.com/levandos1/jarvis-agent.git
-cd jarvis-agent
+git clone https://github.com/levandos1/Jarvis.git
+cd Jarvis
 npm install
 npm run native   # builds jarvis-native.exe
 npm run dev      # run in development mode

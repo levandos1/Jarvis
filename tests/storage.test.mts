@@ -13,7 +13,7 @@ import {
   rewriteVenvConfig,
   validateAppMoveTarget
 } from '../src/main/storage.ts'
-import { measureAppFolderBytes, measureAppFolderBytesAsync, migrateAppFolder } from '../src/main/storage-migrate.ts'
+import { buildPostQuitAppMoveScript, measureAppFolderBytes, measureAppFolderBytesAsync, migrateAppFolder } from '../src/main/storage-migrate.ts'
 import { computeBannerProgress } from '../src/shared/progress.ts'
 import type { ModelAsset, SetupProgress } from '../src/shared/types.ts'
 
@@ -255,4 +255,21 @@ test('computeBannerProgress matches active asset percent instead of weighted tot
   assert.equal(bp.doneCount, 0)
   assert.equal(bp.totalCount, 2)
   assert.equal(computeBannerProgress(assets, {}), null)
+})
+
+test('buildPostQuitAppMoveScript releases CWD/handles, uses long-path rmdir fallback, and logs', () => {
+  const ps = buildPostQuitAppMoveScript({ pid: 4242, dataInsideOldApp: true, oldDataIsAppData: false })
+  assert.match(ps, /Set-Location -LiteralPath \$env:TEMP/)
+  assert.match(ps, /Stop-OldHandles/)
+  assert.match(ps, /Remove-DirRobust/)
+  assert.match(ps, /rmdir \/s \/q/)
+  assert.match(ps, /\$i -lt 20/)
+  assert.match(ps, /jarvis-app-move\.log/)
+  assert.match(ps, /Is-UnderOld/)
+  assert.doesNotMatch(ps, /Remove-DirRobust \$oldData\b/)
+
+  const psExternal = buildPostQuitAppMoveScript({ pid: 4242, dataInsideOldApp: false, oldDataIsAppData: false })
+  assert.match(psExternal, /Remove-DirRobust \$oldData\b/)
+  const psAppData = buildPostQuitAppMoveScript({ pid: 4242, dataInsideOldApp: false, oldDataIsAppData: true })
+  assert.match(psAppData, /'models', 'clone', 'tmp'/)
 })

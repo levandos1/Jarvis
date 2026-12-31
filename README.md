@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/levandos1/jarvis-agent/releases"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64-090a0c?style=flat-square&labelColor=101216&color=38d6ff" alt="Windows 10/11 x64" /></a>
+  <a href="https://github.com/levandos1/Jarvis/releases"><img src="https://img.shields.io/badge/Windows-10%2F11%20x64-090a0c?style=flat-square&labelColor=101216&color=38d6ff" alt="Windows 10/11 x64" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-090a0c?style=flat-square&labelColor=101216&color=3df0a8" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/voice-F5--TTS%20v2%20%7C%20Piper-090a0c?style=flat-square&labelColor=101216&color=38d6ff" alt="Local Voice" />
   <img src="https://img.shields.io/badge/node-22%2B-090a0c?style=flat-square&labelColor=101216&color=9ba5b4" alt="Node 22+" />
@@ -53,7 +53,7 @@
 
 ## Установка (Windows 10/11 x64)
 
-1. Скачайте **`Jarvis-Setup-x.y.z.exe`** из раздела [Releases](https://github.com/levandos1/jarvis-agent/releases) и сверьте `SHA-256` по файлу `SHA256SUMS.txt` (установщик не подписан).
+1. Скачайте **`Jarvis-Setup-x.y.z.exe`** из раздела [Releases](https://github.com/levandos1/Jarvis/releases) и сверьте `SHA-256` по файлу `SHA256SUMS.txt` (установщик не подписан).
 2. Выберите папку установки:
    - по умолчанию: `%LOCALAPPDATA%\Programs\Jarvis`;
    - либо любой диск или папку (например, `E:\` → автоматически создастся `E:\Jarvis` в portable-режиме).
@@ -77,8 +77,8 @@
 Нужны **Node.js 22+**, Git и **.NET 8 SDK**.
 
 ```bash
-git clone https://github.com/levandos1/jarvis-agent.git
-cd jarvis-agent
+git clone https://github.com/levandos1/Jarvis.git
+cd Jarvis
 npm install
 npm run native   # собирает jarvis-native.exe
 npm run dev      # запуск в режиме разработки

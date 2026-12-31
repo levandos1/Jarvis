@@ -7,7 +7,7 @@ import { join } from 'path'
 import { imageSize } from './spec'
 import { decode } from './xml'
 
-const UA = 'JarvisAssistant/1.7 (https://github.com/levandos1/jarvis-agent)'
+const UA = 'JarvisAssistant/1.7 (https://github.com/levandos1/Jarvis)'
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
 export interface FoundImage {
